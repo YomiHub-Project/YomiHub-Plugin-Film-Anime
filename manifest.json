@@ -1,0 +1,14 @@
+{
+  "id": "yomihub-plugin-film-anime",
+  "name": "YomiHub Plugin Film & Anime",
+  "version": "0.6.8",
+  "minAppVersion": "0.6.8",
+  "dataFiles": [
+    {
+      "path": "data/film_presets.json",
+      "size": 285,
+      "sha256": "ca9b042d81d5a7b19b8f1cf964a88b90eedc7de33a4866e990f70263b7b0e229"
+    }
+  ],
+  "changelog": "Initial Method A split for Film & Anime player, TV UI, PiP, Short Video, Savior, and subtitles."
+}

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "navigationRoute": "/AnimeLibrary",
+  "itemType": "anime",
+  "tvSupported": true,
+  "shorts": {
+    "boxName": "yomihub_shorts",
+    "replayRate": 0.05,
+    "maxSeen": 5000
+  },
+  "savior": {
+    "enableMediaSniffer": true,
+    "enableChunkProxy": true
+  }
+}
