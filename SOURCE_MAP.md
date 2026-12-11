@@ -1,15 +1,15 @@
-# SOURCE_MAP - YomiHub-Plugin-Film-Anime (0.6.9)
+# SOURCE_MAP - YomiHub-Plugin-Film-Anime (0.7.0)
 
 - **Plugin ID:** `yomihub-plugin-film-anime`
 - **Package Dart:** `yomihub_plugin_film_anime`
 - **Tên hiển thị (VI):** Phim & Truyền hình (Film/Anime)
 - **Hiển thị trên Android TV (`tvPluginIds`):** Có
-- **Phiên bản đồng bộ:** `0.6.9` (`minAppVersion`: `0.6.9`)
-- **Thời gian sinh (local):** `2026-12-08 22:04:37 +07:00`
-- **Thời gian sinh (UTC):** `2026-12-08T15:04:37Z`
+- **Phiên bản đồng bộ:** `0.7.0` (`minAppVersion`: `0.7.0`)
+- **Thời gian sinh (local):** `2026-12-11 08:50:09 +07:00`
+- **Thời gian sinh (UTC):** `2026-12-11T01:50:09Z`
 - **Tổng số tệp nguồn:** `69`
-- **Tổng dung lượng:** `833460` bytes
-- **Ghi chú dữ liệu `manifest_patch_069.json`:** Tính từ bản dữ liệu hiện có tại D:\A.I Project\A.I Project - YomiHub Project\YomiHub-Project\audit\audit-0.6.8\antigravity\plugins\YomiHub-Plugin-Film-Anime\data/film_presets.json (cần tính lại nếu sửa data/ cho 0.6.9).
+- **Tổng dung lượng:** `835136` bytes
+- **Ghi chú dữ liệu `manifest_patch_070.json`:** Không tìm thấy thư mục data hiện có; cần tính lại size & sha256 trên repo đích.
 - **Bảo toàn repo đích:** Giữ nguyên `LICENSE` (GPL-3.0) và thư mục `A.I Brain - Second Brain/` khi chép `source/` và `SOURCE_MAP.md` vào repo đích.
 
 | # | Nguồn (`overlay/...`) | Đích (`source/...`) | Kích thước (bytes) | SHA-256 |
@@ -79,7 +79,7 @@
 | 63 | `overlay/lib/yomihub/player/web_player.dart` | `source/lib/yomihub/player/web_player.dart` | 26020 | `6b9cdd136845125253467bf0dac164fc842d853dcb08fe00268f0e3903334f86` |
 | 64 | `overlay/lib/yomihub/player/yomi_mini_player.dart` | `source/lib/yomihub/player/yomi_mini_player.dart` | 9434 | `b66cff1fe88603ae4f2f300cf166c5c53182dcbffe557376b60089c84008e491` |
 | 65 | `overlay/lib/yomihub/player/yomi_pip.dart` | `source/lib/yomihub/player/yomi_pip.dart` | 8390 | `b9249cb7affbda1fb7293ec305b7d89b122fe14510ad41954abdbf7c8aeca4b9` |
-| 66 | `overlay/lib/yomihub/player/yomi_shorts.dart` | `source/lib/yomihub/player/yomi_shorts.dart` | 23861 | `80cde7b509ec5cad8e66ef715885ec60627d9659f653d7145a7da0d212f47893` |
+| 66 | `overlay/lib/yomihub/player/yomi_shorts.dart` | `source/lib/yomihub/player/yomi_shorts.dart` | 25537 | `2b4513e88e55db24e8047fd8cd910c23dbb522deb40a4e571a1a16d548f40b6e` |
 | 67 | `overlay/lib/yomihub/savior/savior.dart` | `source/lib/yomihub/savior/savior.dart` | 16318 | `0cd58eed7f83874ef5fbb89350519a9070480876b7ba482f2d61c4aa43bf6462` |
 | 68 | `overlay/lib/yomihub/savior/savior_screen.dart` | `source/lib/yomihub/savior/savior_screen.dart` | 6744 | `33c1c7a20071220172fa102e5da7b33833fd9d5f3aa46980169571b58ade8939` |
 | 69 | `overlay/lib/yomihub/savior/video_url_extractor.dart` | `source/lib/yomihub/savior/video_url_extractor.dart` | 4074 | `c0b5832ff502f3be81bd210219c7100c7db4777d97058ff05bc9678fe508e629` |
