@@ -1,3 +1,5 @@
+import 'package:mangayomi/yomihub/player/user_seek.dart';
+import 'package:mangayomi/yomihub/player/player_open_state.dart';
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -75,6 +77,22 @@ class _DesktopControllerWidgetState
   );
 
   final List<StreamSubscription> subscriptions = [];
+
+  // 0.7.2: theo dõi YhPlayerOpenState.failed như một stream để huỷ cùng subscriptions.
+  StreamSubscription<bool> _yhFailedListen() {
+    final c = StreamController<bool>();
+    void l() {
+      if (!c.isClosed) c.add(YhPlayerOpenState.failed.value);
+    }
+    YhPlayerOpenState.failed.addListener(l);
+    c.onCancel = () {
+      YhPlayerOpenState.failed.removeListener(l);
+      if (!c.isClosed) c.close();
+    };
+    return c.stream.listen((_) {
+      if (mounted) setState(() {});
+    });
+  }
   DateTime last = DateTime.now();
   Timer? _tapTimer;
 
@@ -159,6 +177,8 @@ class _DesktopControllerWidgetState
     super.didChangeDependencies();
     if (subscriptions.isEmpty) {
       subscriptions.addAll([
+        // 0.7.2: mở video lỗi → ẩn vòng quay, hiện khung Thử lại
+        _yhFailedListen(),
         widget.videoController.player.stream.buffering.listen((event) {
           setState(() {
             buffering = event;
@@ -199,7 +219,11 @@ class _DesktopControllerWidgetState
     // persistent player node first; otherwise Flutter can fall back to the
     // root focus scope and CallbackShortcuts stops receiving hotkeys.
     restorePlayerFocusBeforeUnmount(_playerFocusNode);
-    setState(() => mount = false);
+    setState(() {
+      mount = false;
+      // The seekbar leaves the tree without a hover-exit event.
+      _hoveringSeekbar = false;
+    });
   }
 
   void onHover() {
@@ -310,37 +334,37 @@ class _DesktopControllerWidgetState
           final rate =
               widget.videoController.player.state.position -
               const Duration(seconds: 10);
-          widget.videoController.player.seek(rate);
+          widget.videoController.player.userSeek(rate);
         },
         const SingleActivator(LogicalKeyboardKey.keyL): () {
           final rate =
               widget.videoController.player.state.position +
               const Duration(seconds: 10);
-          widget.videoController.player.seek(rate);
+          widget.videoController.player.userSeek(rate);
         },
         const SingleActivator(LogicalKeyboardKey.enter): () {
           final rate =
               widget.videoController.player.state.position +
               Duration(seconds: widget.defaultSkipIntroLength);
-          widget.videoController.player.seek(rate);
+          widget.videoController.player.userSeek(rate);
         },
         const SingleActivator(LogicalKeyboardKey.keyS): () {
           final rate =
               widget.videoController.player.state.position +
               Duration(seconds: widget.defaultSkipIntroLength);
-          widget.videoController.player.seek(rate);
+          widget.videoController.player.userSeek(rate);
         },
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
           final rate =
               widget.videoController.player.state.position -
               const Duration(seconds: 5);
-          widget.videoController.player.seek(rate);
+          widget.videoController.player.userSeek(rate);
         },
         const SingleActivator(LogicalKeyboardKey.arrowRight): () {
           final rate =
               widget.videoController.player.state.position +
               const Duration(seconds: 5);
-          widget.videoController.player.seek(rate);
+          widget.videoController.player.userSeek(rate);
         },
         const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
             _changeVolume(5.0),
@@ -582,16 +606,21 @@ class _DesktopControllerWidgetState
                                             _timer?.cancel();
                                           },
                                           onSeekEnd: (value) {
-                                            _timer = Timer(
-                                              controlsHoverDuration,
-                                              () {
-                                                if (mounted) {
-                                                  setState(() {
-                                                    visible = false;
-                                                  });
-                                                }
-                                              },
-                                            );
+                                            _timer?.cancel();
+                                            // Still on the bar: it stays until
+                                            // the cursor leaves it.
+                                            if (!_hoveringSeekbar) {
+                                              _timer = Timer(
+                                                controlsHoverDuration,
+                                                () {
+                                                  if (mounted) {
+                                                    setState(() {
+                                                      visible = false;
+                                                    });
+                                                  }
+                                                },
+                                              );
+                                            }
                                             setState(() {
                                               showSwipeDuration = false;
                                             });
@@ -629,10 +658,12 @@ class _DesktopControllerWidgetState
                               Expanded(
                                 child: Center(
                                   child: Center(
-                                    child: TweenAnimationBuilder<double>(
+                                    child: YhPlayerOpenState.failed.value
+                              ? const YhPlayerOpenFailedView()
+                              : TweenAnimationBuilder<double>(
                                       tween: Tween<double>(
                                         begin: 0.0,
-                                        end: buffering ? 1.0 : 0.0,
+                                        end: buffering && !YhPlayerOpenState.failed.value ? 1.0 : 0.0,
                                       ),
                                       duration: controlsTransitionDuration,
                                       builder: (context, value, child) {

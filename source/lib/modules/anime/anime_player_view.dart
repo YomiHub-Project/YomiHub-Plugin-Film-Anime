@@ -1,4 +1,14 @@
+import 'package:mangayomi/yomihub/player/user_seek.dart';
+import 'package:mangayomi/yomihub/player/stall_watch.dart';
+import 'package:mangayomi/yomihub/player/youtube_link.dart';
+import 'package:mangayomi/yomihub/share/share_link.dart';
+import 'package:mangayomi/yomihub/net/chunk_proxy.dart';
+import 'package:mangayomi/yomihub/player/mpv_async.dart';
+import 'package:mangayomi/yomihub/player/mpv_conf_fix.dart';
+import 'package:mangayomi/yomihub/player/shader_keep_dialog.dart';
+import 'package:mangayomi/yomihub/player/player_open_state.dart';
 import 'dart:async';
+import 'package:mangayomi/yomihub/net/http2_proxy.dart';
 import 'package:mangayomi/yomihub/player/player_net.dart';
 import 'dart:convert';
 import 'dart:ffi';
@@ -6,7 +16,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 
-import 'package:bot_toast/bot_toast.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -68,6 +77,7 @@ import 'package:mangayomi/services/torrent_server.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/language.dart';
 import 'package:mangayomi/utils/log/logger.dart';
+import 'package:mangayomi/yomihub/merge/chapter_origins.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/yomihub/player/yomi_pip.dart';
 import 'package:mangayomi/yomihub/player/rejected_seek.dart';
@@ -86,6 +96,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:window_manager/window_manager.dart' show windowManager;
+import 'package:mangayomi/yomihub/notify/notification_center.dart';
 
 class AnimePlayerView extends riv.ConsumerStatefulWidget {
   final int episodeId;
@@ -96,10 +107,38 @@ class AnimePlayerView extends riv.ConsumerStatefulWidget {
 }
 
 class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
-  late final Chapter episode = chapterRepository.getById(widget.episodeId);
+  Chapter? _episode;
+  bool _episodeLoadFailed = false;
   List<String> _infoHashList = [];
   bool desktopFullScreenPlayer = false;
   bool _episodeReplacementInProgress = false;
+
+  /// Set when the native player hands over to the site's own player. It takes
+  /// its place inside this route: go_router did not know about a route replaced
+  /// with Navigator, kept the player in its list and built it again later.
+  List<vid.Video>? _webServers;
+  Duration? _webStart;
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
+    _loadEpisodeAsync();
+  }
+
+  Future<void> _loadEpisodeAsync() async {
+    try {
+      final ep = await chapterRepository.findById(widget.episodeId);
+      if (!mounted) return;
+      if (ep == null) {
+        setState(() => _episodeLoadFailed = true);
+        return;
+      }
+      setState(() => _episode = ep);
+    } catch (_) {
+      if (mounted) setState(() => _episodeLoadFailed = true);
+    }
+  }
   @override
   void dispose() {
     if (shouldExitDesktopFullscreenOnDispose(
@@ -140,6 +179,35 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
 
   @override
   Widget build(BuildContext context) {
+    final episode = _episode;
+    if (episode == null) {
+      if (_episodeLoadFailed) {
+        return Scaffold(
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+          appBar: AppBar(
+            title: const Text(''),
+            leading: IconButton(
+              autofocus: isTv,
+              icon: const BackButtonIcon(),
+              onPressed: () {
+                restoreSystemUI();
+                Navigator.pop(context);
+              },
+            ),
+          ),
+          body: Center(child: Text(context.l10n.video_list_empty)),
+        );
+      }
+      return _buildLoading();
+    }
+    final handedOver = _webServers;
+    if (handedOver != null) {
+      return YomiWebPlayer(
+        episode: episode,
+        servers: handedOver,
+        startAt: _webStart,
+      );
+    }
     final defaultSubtitleLang = ref.watch(defaultSubtitleLangStateProvider);
     ref.listen(getVideoListProvider(episode: episode), (previous, next) {
       if (next is riv.AsyncData) {
@@ -153,7 +221,6 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
       }
     });
     final serversData = ref.watch(getVideoListProvider(episode: episode));
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
     return serversData.when(
       data: (data) {
         final (videos, isLocal, infoHashList, mpvDirectory) = data;
@@ -170,13 +237,27 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
             backgroundColor: Theme.of(context).scaffoldBackgroundColor,
             appBar: AppBar(
               title: const Text(''),
-              leading: BackButton(
+              leading: IconButton(
+                autofocus: isTv,
+                icon: const BackButtonIcon(),
                 onPressed: () {
+                  restoreSystemUI();
                   Navigator.pop(context);
                 },
               ),
             ),
-            body: Center(child: Text(context.l10n.video_list_empty)),
+            body: serversData.isLoading
+                ? const ProgressCenter()
+                : ErrorState(
+                    autofocusRetry: false,
+                    message: context.l10n.video_list_empty,
+                    detail: [
+                      ?ChapterOrigins.sourceFor(episode)?.name,
+                      episode.name ?? '',
+                    ].join(' – '),
+                    onRetry: () =>
+                        ref.invalidate(getVideoListProvider(episode: episode)),
+                  ),
           );
         }
 
@@ -202,6 +283,13 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
           },
           onEpisodeReplacement: () {
             _episodeReplacementInProgress = true;
+          },
+          onWebPlayer: (servers, at) {
+            if (!mounted) return;
+            setState(() {
+              _webServers = servers;
+              _webStart = at;
+            });
           },
           mpvDirectory: mpvDirectory,
         );
@@ -252,6 +340,7 @@ class AnimeStreamPage extends riv.ConsumerStatefulWidget {
   final Directory? mpvDirectory;
   final void Function(bool) desktopFullScreenPlayer;
   final VoidCallback onEpisodeReplacement;
+  final void Function(List<vid.Video> servers, Duration? at) onWebPlayer;
   const AnimeStreamPage({
     super.key,
     required this.defaultSubtitle,
@@ -262,6 +351,7 @@ class AnimeStreamPage extends riv.ConsumerStatefulWidget {
     this.infoHashList = const [],
     required this.desktopFullScreenPlayer,
     required this.onEpisodeReplacement,
+    required this.onWebPlayer,
     required this.mpvDirectory,
   });
 
@@ -341,16 +431,16 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     if (!useLibass) return;
     try {
       final nativePlayer = _player.platform as NativePlayer;
-      nativePlayer.setProperty("sub-font-size", "${settings.fontSize ?? 45}");
-      nativePlayer.setProperty(
+      nativePlayer.setAsync("sub-font-size", "${settings.fontSize ?? 45}");
+      nativePlayer.setAsync(
         "sub-bold",
         (settings.useBold ?? true) ? "yes" : "no",
       );
-      nativePlayer.setProperty(
+      nativePlayer.setAsync(
         "sub-italic",
         (settings.useItalic ?? false) ? "yes" : "no",
       );
-      nativePlayer.setProperty(
+      nativePlayer.setAsync(
         "sub-color",
         _toMpvColor(
           settings.textColorA ?? 255,
@@ -359,7 +449,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
           settings.textColorB ?? 255,
         ),
       );
-      nativePlayer.setProperty(
+      nativePlayer.setAsync(
         "sub-border-color",
         _toMpvColor(
           settings.borderColorA ?? 255,
@@ -368,7 +458,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
           settings.borderColorB ?? 0,
         ),
       );
-      nativePlayer.setProperty(
+      nativePlayer.setAsync(
         "sub-back-color",
         _toMpvColor(
           settings.backgroundColorA ?? 0,
@@ -378,12 +468,12 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         ),
       );
       final overrideAss = settings.overrideAssSubtitles ?? false;
-      nativePlayer.setProperty(
+      nativePlayer.setAsync(
         "sub-ass-override",
         overrideAss ? "force" : "scale",
       );
       if (overrideAss) {
-        nativePlayer.setProperty("sub-ass-justify", "yes");
+        nativePlayer.setAsync("sub-ass-justify", "yes");
       }
     } catch (_) {}
   }
@@ -479,7 +569,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   final ValueNotifier<double> _playbackSpeed = ValueNotifier(1.0);
   final ValueNotifier<bool> _isDoubleSpeed = ValueNotifier(false);
   late final ValueNotifier<Duration> _currentPosition = ValueNotifier(
-    _streamController.getCurrentPosition(),
+    _streamController.getCachedPosition(),
   );
   final ValueNotifier<Duration?> _currentTotalDuration = ValueNotifier(null);
   final ValueNotifier<bool> _showFitLabel = ValueNotifier(false);
@@ -512,6 +602,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
 
   late final StreamSubscription<Duration> _currentPositionSub;
   late final StreamSubscription<String> _playerErrorSub;
+  late final StreamSubscription<PlayerLog> _shaderLogSub;
   StreamSubscription<Tracks>? _tracksSub;
   StreamSubscription<Track>? _trackSub;
   final Set<String> _failedAudioTrackKeys = {};
@@ -539,14 +630,23 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       .listen(_handlePlaybackCompleted);
 
   Future<void> _handlePlaybackCompleted(bool completed) async {
-    if (!completed || !mounted) return;
+    if (!completed || !mounted || _yhLeaving) return;
 
-    _watchStopwatch.stop();
     final reportedDuration = _currentTotalDuration.value;
     final totalDuration =
         reportedDuration != null && reportedDuration > Duration.zero
         ? reportedDuration
         : _player.state.duration;
+    if (!widget.isLocal &&
+        (_yhStreamRefused ||
+            YomiResumePolicy.endedEarly(
+              lastPlayed: _yhLastPlayed,
+              total: totalDuration,
+            ))) {
+      _yhStreamCutOff(totalDuration);
+      return;
+    }
+    _watchStopwatch.stop();
     try {
       await _streamController.completeEpisode(
         totalDuration,
@@ -562,6 +662,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       return;
     }
 
+    _yhEnded = true;
     // If the last episode of an Anime has ended, exit fullscreen mode.
     final isFullScreen = ref.read(fullscreenProvider);
     if (!hasNext && isDesktop && isFullScreen) {
@@ -569,6 +670,90 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       ref.read(fullscreenProvider.notifier).state = false;
       widget.desktopFullScreenPlayer.call(false);
     }
+  }
+
+  int _yhRefusalsAtOpen = 0;
+
+  /// The host refused part of the file being played.
+  bool get _yhStreamRefused =>
+      YomiChunkProxy.refusalsOf(_yhPlayedUrl) > _yhRefusalsAtOpen;
+  String _yhPlayedUrl = '';
+
+  /// The stream ended although the episode did not: keep the place, then go on
+  /// with the site's own player (YouTube) or the next server.
+  void _yhStreamCutOff(Duration total) {
+    if (_yhLeaving) return;
+    final at = YomiResumePolicy.cutOffPosition(
+      pendingTarget: _hasResumeTargetCompleted
+          ? Duration.zero
+          : _initialResumeTarget,
+      lastPlayed: _yhLastPlayed,
+      total: total,
+      stored: _streamController.getCurrentPosition(),
+    );
+    _yhLastPlayed = at;
+    _currentPosition.value = at;
+    AppLogger.log(
+      '[Trình phát] Luồng phát bị ngắt ở ${YomiResumePolicy.clock(at)}/${YomiResumePolicy.clock(total)} – tập "${widget.episode.name}"',
+      logLevel: LogLevel.warning,
+    );
+    final youtube = youtubeWatchUrl(_yhEpisodePage, at);
+    if (youtube != null) {
+      unawaited(
+        _yhOpenWebPlayer([
+          vid.Video('${YomiWebPlayer.prefix}$youtube', 'YouTube', youtube),
+        ]),
+      );
+    } else if (YomiPrefs.autoServerSwitch &&
+        (widget.videos.length > 1 || YomiWebPlayer.pending.isNotEmpty)) {
+      unawaited(_yhNextServer(tr('lỗi phát')));
+    } else {
+      YhPlayerOpenState.failed.value = true;
+    }
+  }
+
+  /// The episode's own page on the site.
+  late final String _yhEpisodePage = () {
+    final manga = widget.episode.manga.value;
+    return YomiShareLink.webUrl(
+      YomiShareLink.sourceOf(manga?.lang, manga?.source, manga?.sourceId),
+      widget.episode.url,
+    );
+  }();
+
+  /// The web player is taking over: whatever the engine still reports, or a
+  /// server switch still in flight, must not open anything here any more.
+  bool _yhLeaving = false;
+
+  Future<void> _yhOpenWebPlayer(List<vid.Video> servers) async {
+    if (_yhLeaving || _routeExitInProgress) return;
+    final at = _yhCarryPosition();
+    _yhLeaving = true;
+    _mediaSessionId++;
+    _resumeToken++;
+    _yhStallTimer?.cancel();
+    _yhStallPoll?.cancel();
+    _yhSaveTimer?.cancel();
+    unawaited(_yhPauseSub?.cancel());
+    botToast(tr('Chuyển sang trình phát web của trang'), second: 3);
+    final route = ModalRoute.of(context);
+    try {
+      // stop() reports 0, and the web player starts from the stored place.
+      await _setCurrentPositionAsync(true).timeout(const Duration(seconds: 2));
+      await _player.stop().timeout(const Duration(seconds: 3));
+    } catch (e) {
+      AppLogger.log(
+        '[Trình phát] Dừng trình phát trước khi mở trang web bị lỗi: ${e.runtimeType}',
+        logLevel: LogLevel.warning,
+      );
+    }
+    // Back was pressed meanwhile: it closes this route.
+    if (!mounted || _routeExitInProgress) return;
+    // A settings sheet would stay on top of the web page.
+    if (route != null && route.isActive && !route.isCurrent) {
+      Navigator.of(context).popUntil((r) => r == route || r.isFirst);
+    }
+    widget.onWebPlayer(servers, at);
   }
 
   Future<void> _handleMpvEvents(Pointer<generated.mpv_event> event) async {
@@ -614,7 +799,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
 
   Future<void> _seekTo(int absoluteSeconds) async {
     _tempPosition.value = Duration(seconds: absoluteSeconds);
-    await _player.seek(Duration(seconds: absoluteSeconds));
+    await _player.userSeek(Duration(seconds: absoluteSeconds));
     _tempPosition.value = null;
   }
 
@@ -642,7 +827,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
           ],
           showIcon: false,
         );
-        nativePlayer.setProperty("user-data/aniyomi/show_text", "");
+        nativePlayer.setAsync("user-data/aniyomi/show_text", "");
         break;
       case "aniyomi/toggle_ui":
         final text = _readMpvString(value);
@@ -656,7 +841,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
           case "toggle":
             break;
         }
-        nativePlayer.setProperty("user-data/aniyomi/toggle_ui", "");
+        nativePlayer.setAsync("user-data/aniyomi/toggle_ui", "");
         break;
       case "aniyomi/show_panel":
         final text = _readMpvString(value);
@@ -672,7 +857,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
           case "video_filters":
             break;
         }
-        nativePlayer.setProperty("user-data/aniyomi/show_panel", "");
+        nativePlayer.setAsync("user-data/aniyomi/show_panel", "");
         break;
       case "aniyomi/software_keyboard":
         final text = _readMpvString(value);
@@ -686,7 +871,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
           case "toggle":
             break;
         }
-        nativePlayer.setProperty("user-data/aniyomi/software_keyboard", "");
+        nativePlayer.setAsync("user-data/aniyomi/software_keyboard", "");
         break;
       case "aniyomi/set_button_title":
         final text = _readMpvString(value);
@@ -694,7 +879,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         final temp = _customButton.value;
         if (temp == null) break;
         _customButton.value = temp..currentTitle = text;
-        nativePlayer.setProperty("user-data/aniyomi/set_button_title", "");
+        nativePlayer.setAsync("user-data/aniyomi/set_button_title", "");
         break;
       case "aniyomi/reset_button_title":
         final text = _readMpvString(value);
@@ -702,7 +887,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         final temp = _customButton.value;
         if (temp == null) break;
         _customButton.value = temp..currentTitle = temp.button.title ?? "";
-        nativePlayer.setProperty("user-data/aniyomi/reset_button_title", "");
+        nativePlayer.setAsync("user-data/aniyomi/reset_button_title", "");
         break;
       case "aniyomi/toggle_button":
         final text = _readMpvString(value);
@@ -720,7 +905,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
             _customButton.value = temp..visible = !temp.visible;
             break;
         }
-        nativePlayer.setProperty("user-data/aniyomi/toggle_button", "");
+        nativePlayer.setAsync("user-data/aniyomi/toggle_button", "");
         break;
       case "aniyomi/switch_episode":
         final text = _readMpvString(value);
@@ -733,7 +918,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
             pushToNewEpisode(context, _streamController.getPrevEpisode());
             break;
         }
-        nativePlayer.setProperty("user-data/aniyomi/switch_episode", "");
+        nativePlayer.setAsync("user-data/aniyomi/switch_episode", "");
         break;
       case "aniyomi/pause":
         final text = _readMpvString(value);
@@ -749,21 +934,21 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
             await _player.playOrPause();
             break;
         }
-        nativePlayer.setProperty("user-data/aniyomi/pause", "");
+        nativePlayer.setAsync("user-data/aniyomi/pause", "");
         break;
       case "aniyomi/seek_by":
         final text = _readMpvString(value);
         if (text == null) break;
         final data = int.parse(text.replaceAll("\"", ""));
         await _seekBy(data);
-        nativePlayer.setProperty("user-data/aniyomi/seek_by", "");
+        nativePlayer.setAsync("user-data/aniyomi/seek_by", "");
         break;
       case "aniyomi/seek_to":
         final text = _readMpvString(value);
         if (text == null) break;
         final data = int.parse(text.replaceAll("\"", ""));
         await _seekTo(data);
-        nativePlayer.setProperty("user-data/aniyomi/seek_to", "");
+        nativePlayer.setAsync("user-data/aniyomi/seek_to", "");
         break;
       case "aniyomi/seek_by_with_text":
         final text = _readMpvString(value);
@@ -771,7 +956,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         final data = text.split("|");
         await _seekBy(int.parse(data[0].replaceAll("\"", "")));
         (_player.platform as NativePlayer).command(["show-text", data[1]]);
-        nativePlayer.setProperty("user-data/aniyomi/seek_by_with_text", "");
+        nativePlayer.setAsync("user-data/aniyomi/seek_by_with_text", "");
         break;
       case "aniyomi/seek_to_with_text":
         final text = _readMpvString(value);
@@ -779,7 +964,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         final data = text.split("|");
         await _seekTo(int.parse(data[0].replaceAll("\"", "")));
         (_player.platform as NativePlayer).command(["show-text", data[1]]);
-        nativePlayer.setProperty("user-data/aniyomi/seek_to_with_text", "");
+        nativePlayer.setAsync("user-data/aniyomi/seek_to_with_text", "");
         break;
       case "aniyomi/launch_int_picker":
         final text = _readMpvString(value);
@@ -853,7 +1038,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
             );
           },
         );
-        nativePlayer.setProperty("user-data/aniyomi/launch_int_picker", "");
+        nativePlayer.setAsync("user-data/aniyomi/launch_int_picker", "");
         break;
       case "mangayomi/chapter_titles":
         if (value.ref.format == generated.mpv_format.MPV_FORMAT_STRING) {
@@ -874,8 +1059,64 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       case "mangayomi/selected_shader":
         final text = _readMpvString(value);
         _selectedShader.value = text ?? '';
+        unawaited(_confirmShader(_selectedShader.value));
         break;
     }
+  }
+
+  // Shaders the user confirmed since the app started.
+  static final _keptShaders = <String>{};
+  bool _askingShader = false;
+
+  /// 0.7.4: a shader the GPU can't run leaves the video black, often without a
+  /// line in mpv's log, so ask and turn it off when nobody answers.
+  Future<void> _confirmShader(String shader) async {
+    if (shader.isEmpty || _askingShader || _keptShaders.contains(shader)) return;
+    _askingShader = true;
+    try {
+      // Let the settings sheet that sent the choice close first.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (!mounted || _selectedShader.value != shader) return;
+      final keep = await askKeepShader(
+        context,
+        shader: shader,
+        selected: _selectedShader,
+      );
+      if (keep) {
+        _keptShaders.add(shader);
+      } else if (mounted && _selectedShader.value == shader) {
+        _clearShader();
+      }
+    } finally {
+      _askingShader = false;
+    }
+    // Another shader was picked while the question was open.
+    if (mounted && _selectedShader.value != shader) {
+      unawaited(_confirmShader(_selectedShader.value));
+    }
+  }
+
+  void _clearShader() {
+    _selectedShader.value = '';
+    (_player.platform as NativePlayer).command([
+      'script-message',
+      'clear_anime',
+    ]);
+  }
+
+  void _turnOffFailedShader(PlayerLog log) {
+    if (isShaderFailureLog(log.text)) _shaderFailed(log.text);
+  }
+
+  void _shaderFailed(String why) {
+    if (!mounted || _selectedShader.value.isEmpty) return;
+    AppLogger.log(
+      '[Trình phát] Tắt shader "${_selectedShader.value}": $why',
+      logLevel: LogLevel.warning,
+    );
+    _keptShaders.remove(_selectedShader.value);
+    _clearShader();
+    botToast(tr('Máy này không chạy được shader. Đã tắt shader.'));
   }
 
   Future<void> _handleMpvNumberEvents(String propName, int value) async {
@@ -888,17 +1129,15 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
 
   Future<void> _initCustomButton() async {
     if (!useMpvConfig) return;
-    final customButtons = customButtonRepository.getAllSortedByPos();
+    final customButtons = await customButtonRepository.getAllSortedByPosAsync();
     if (customButtons.isEmpty) return;
     final primaryButton =
         customButtons.firstWhereOrNull((e) => e.isFavourite ?? false) ??
         customButtons.first;
-    final provider = StorageProvider();
-    if (!(await provider.requestPermission())) {
-      return;
-    }
-    final dir = await provider.getMpvDirectory();
-    String scriptsDir = path.join(dir!.path, 'scripts');
+    final dir = await StorageProvider().getMpvDirectory();
+    if (dir == null) return;
+    String scriptsDir = path.join(dir.path, 'scripts');
+    await Directory(scriptsDir).create(recursive: true);
     final mpvFile = File('$scriptsDir/init_custom_buttons.lua');
     final content = StringBuffer();
     content.writeln("""local lua_modules = mp.find_config_file('scripts')
@@ -1034,7 +1273,74 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         DateTime.now().difference(at) < const Duration(milliseconds: 1500);
   }
 
+  final _yhStall = YhStallWatch();
+  Timer? _yhStallPoll;
+
+  void _yhCheckStall() {
+    if (_yhLeaving) return;
+    final st = _player.state;
+    final stood = _yhStall.update(
+      position: st.position,
+      playing:
+          st.playing &&
+          !st.completed &&
+          !_yhEnded &&
+          !YhPlayerOpenState.failed.value,
+      now: DateTime.now(),
+    );
+    if (stood != null) {
+      AppLogger.log(
+        '[Trình phát] Hình đứng ${stood.inSeconds} giây rồi chạy tiếp ở ${YomiResumePolicy.clock(st.position)} (đã tải tới ${YomiResumePolicy.clock(st.buffer)}, dài ${YomiResumePolicy.clock(st.duration)})',
+        logLevel: LogLevel.warning,
+      );
+    }
+    // YouTube refuses every quality alike: do not wait for the server switch.
+    if (_yhStall.stalled.value &&
+        _yhStreamRefused &&
+        youtubeWatchUrl(_yhEpisodePage, Duration.zero) != null) {
+      _yhStreamCutOff(st.duration);
+    }
+  }
+
+  /// The controls draw their own spinner while media_kit reports buffering;
+  /// the TV controls have none.
+  Widget _stallIndicator() => Positioned.fill(
+    child: IgnorePointer(
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _yhStall.stalled,
+        builder: (context, stalled, _) => StreamBuilder<bool>(
+          stream: _player.stream.buffering,
+          initialData: _player.state.buffering,
+          builder: (context, buffering) {
+            final drawn =
+                buffering.data == true &&
+                !(isTv && ref.read(tvPlayerStyleProvider));
+            return stalled && !drawn && !_inPip
+                ? const Center(
+                    child: CircularProgressIndicator(color: Color(0xFFFFFFFF)),
+                  )
+                : const SizedBox.shrink();
+          },
+        ),
+      ),
+    ),
+  );
+
+  /// The episode ran to its end and nothing followed it.
+  bool _yhEnded = false;
+
   void _unifiedPositionHandler(Duration position) {
+    // stop() reports 0 while the web player takes over.
+    if (_yhLeaving) return;
+    // 0.7.4: mpv stays paused after the end, so seeking back showed a still
+    // picture. 0 is a reset, not a seek.
+    if (_yhEnded &&
+        position >= YomiResumePolicy.minResume &&
+        _player.state.duration - position > const Duration(seconds: 3)) {
+      _yhEnded = false;
+      _watchStopwatch.start();
+      unawaited(_player.play());
+    }
     if (position != _yhLastPos) {
       final now = DateTime.now();
       final last = _yhPosMovedAt;
@@ -1042,8 +1348,34 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           now.difference(last) > const Duration(milliseconds: 1500)) {
         _yhPosRunSince = now;
       }
+      final from = _yhLastPos, since = _yhPosRunSince;
+      if (since != null) {
+        YhPlayerOpenState.clearWhilePlaying(
+          from: from,
+          to: position,
+          running: now.difference(since),
+        );
+      }
       _yhPosMovedAt = now;
       _yhLastPos = position;
+      if (_yhRestartAsked) {
+        if (position < const Duration(minutes: 1)) {
+          _yhRestartAsked = false;
+          _yhLastPlayed = position;
+        }
+      } else if (_hasResumeTargetCompleted &&
+          YomiResumePolicy.fellBack(
+            last: _yhLastPlayed,
+            position: position,
+            total: _player.state.duration,
+          )) {
+        _yhUnmetTarget = _yhLastPlayed;
+        AppLogger.log(
+          '[Trình phát] Video quay về ${YomiResumePolicy.clock(position)} khi đang ở ${YomiResumePolicy.clock(_yhLastPlayed)} – giữ mốc cũ trong phút đầu – tập "${widget.episode.name}"',
+          logLevel: LogLevel.info,
+        );
+      }
+      if (position >= YomiResumePolicy.minResume) _yhLastPlayed = position;
     }
     final currentSecs = position.inSeconds;
     _setCurrentAudSub(position, currentSecs);
@@ -1228,7 +1560,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       final defaultSkipIntroLength = ref.read(
         defaultSkipIntroLengthStateProvider,
       );
-      (_player.platform as NativePlayer).setProperty(
+      (_player.platform as NativePlayer).setAsync(
         "user-data/current-anime/intro-length",
         "$defaultSkipIntroLength",
       );
@@ -1263,6 +1595,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       _unifiedPositionHandler,
     );
     _playerErrorSub = _player.stream.error.listen(_reportPlaybackError);
+    _shaderLogSub = _player.stream.log.listen(_turnOffFailedShader);
     _yhInitAutoSwitch();
     _tracksSub = _player.stream.tracks.listen((_) {
       _syncActiveAudioTrackFromMpv();
@@ -1279,6 +1612,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     // player it subscribes to is already gone.
     // ignore: unnecessary_statements
     _completed;
+    YhUserSeek.listen(_player, _yhOnUserSeek);
+    _yhStallPoll = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => _yhCheckStall(),
+    );
     // ignore: unnecessary_statements
     _currentTotalDurationSub;
     // 0.5.7 (U7): the side store of positions is loaded before the stored
@@ -1286,6 +1624,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     Future.wait<void>([
       _loadAndroidFont(),
       YomiResumeStore.ensureOpen(),
+      _prewarmNavigationAndPosition(),
     ]).then((_) {
       // Loading the subtitle font writes a file, so this callback can arrive
       // after the reader has already left. Everything below it touches the
@@ -1293,11 +1632,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       // it is used after dispose. That is #925. The torrent branch further
       // down already checked for this; the path everyone takes did not.
       if (!mounted) return;
-      _openMedia(_video.value!, _streamController.getCurrentPosition());
+      _openMedia(_video.value!, _currentPosition.value);
       if (widget.isTorrent) {
         Future.delayed(const Duration(seconds: 10)).then((_) {
           if (mounted) {
-            _openMedia(_video.value!, _streamController.getCurrentPosition());
+            _openMedia(_video.value!, _currentPosition.value);
           }
         });
       }
@@ -1325,7 +1664,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _watchStopwatch.stop();
-      _setCurrentPosition(true);
+      unawaited(_setCurrentPositionAsync(true));
     } else if (state == AppLifecycleState.resumed) {
       _watchStopwatch.start();
     }
@@ -1345,6 +1684,15 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   bool _yhSwitching = false;
 
   void _yhInitAutoSwitch() {
+    // 0.7.4: set before the early return below. With a single server, a local
+    // file or a torrent the button stayed disabled.
+    YhPlayerOpenState.retry = () {
+      final p = _video.value;
+      if (p != null && mounted) {
+        _yhLocalRetryDone = false;
+        unawaited(_openMedia(p, _yhCarryPosition()));
+      }
+    };
     if (widget.isLocal ||
         widget.isTorrent ||
         (widget.videos.length < 2 && YomiWebPlayer.pending.isEmpty)) {
@@ -1373,24 +1721,35 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _yhErrSub = _player.stream.error.listen((e) {
       if (!mounted) return;
       final msg = e.trim();
+      if (isShaderFileError(msg)) return; // 0.7.4: _reportPlaybackError
       if (msg.isEmpty || isAudioDecoderInitializationError(msg)) return;
       final lower = msg.toLowerCase();
       if (lower.contains('subtitle') || lower.contains('font')) return;
       // 0.4.5: a failed seek (live stream, server without range support) is
       // not a broken source – never switch servers or log an ERROR for it.
       if (_handleRejectedSeek(msg)) return;
-      if (!YomiPrefs.autoServerSwitch) return;
-      _checkpointOnPlaybackError();
-      AppLogger.log(
-        "[Trình phát] Lỗi video không tải được: $msg",
-        logLevel: LogLevel.error,
-      );
-      _yhNextServer(tr('lỗi phát'));
+      if (_yhRetryLocalProxyOnce(msg)) return; // 0.7.2
+      if (_shouldProbeHttp2OnError(msg)) {
+        unawaited(_yhTryHttp2OrFallback(msg, autoSwitch: true));
+        return;
+      }
+      _finishYhErrSwitch(msg);
     });
+    // 0.7.2: nút Đổi máy chủ trên khung "Không phát được video"
+    YhPlayerOpenState.nextServer = widget.videos.length > 1
+        ? () {
+            _yhFailed.clear();
+            _yhLocalRetryDone = false;
+            final cur = _video.value?.videoTrack?.id;
+            if (cur != null) _yhFailed.add(cur);
+            _yhSwitching = false;
+            _yhNextServer(tr('chọn tay'));
+          }
+        : null;
   }
 
   Future<void> _yhNextServer(String reason) async {
-    if (_yhSwitching || !mounted) return;
+    if (_yhSwitching || _yhLeaving || !mounted) return;
     _yhSwitching = true;
     try {
       final cur = _video.value?.videoTrack?.id;
@@ -1405,18 +1764,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       if (next == null) {
         final web = YomiWebPlayer.pending;
         if (web.isNotEmpty && mounted) {
-          botToast(tr('Chuyển sang trình phát web của trang'), second: 3);
-          await _player.stop();
-          if (!mounted) return;
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute(
-              builder: (_) =>
-                  YomiWebPlayer(episode: widget.episode, servers: web),
-            ),
-          );
+          await _yhOpenWebPlayer(web);
           return;
         }
         botToast(tr('Đã thử hết các server của tập này'), second: 3);
+        YhPlayerOpenState.failed.value = true; // 0.7.2: ẩn vòng quay
         return;
       }
       // 0.5.7 (U7): while the resume is still pending the engine is at 0 –
@@ -1457,6 +1809,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   Duration? _yhCarryPosition() => YomiResumePolicy.carryOver(
     pendingTarget: _initialResumeTarget,
     targetCompleted: _hasResumeTargetCompleted,
+    unmetTarget: _yhUnmetTarget,
+    lastPlayed: _yhLastPlayed,
     enginePosition: _player.state.position,
     uiPosition: _currentPosition.value,
     live: _yhLiveStream,
@@ -1477,18 +1831,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     return true;
   }
 
-  Future<String?> _querySeekable({bool allowSyncFallback = false}) async {
+  /// What mpv last reported. Never asks mpv directly: that call blocks the UI
+  /// thread, and it was made exactly when a stream had failed to start (0.7.4).
+  String? _querySeekable() {
     final cached = _nativeTracks['seekable']?.trim().toLowerCase();
-    if (cached != null && cached.isNotEmpty) return cached;
-    if (!allowSyncFallback) return null;
-    try {
-      final p = _player.platform;
-      if (p is NativePlayer) {
-        final res = await p.getProperty('seekable');
-        return res.trim().toLowerCase();
-      }
-    } catch (_) {}
-    return null;
+    return cached == null || cached.isEmpty ? null : cached;
   }
 
   /// 0.5.4: Session & token-coordinated media resume and seekability verification.
@@ -1509,7 +1856,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       final start = _initialResumeTarget;
 
       // 1. Query the actual seekability property from the native engine
-      String? seekable = await _querySeekable();
+      String? seekable = _querySeekable();
       if (!mounted || _mediaSessionId != sessionId || _resumeToken != token) return;
 
       // 2. Wait up to 5 seconds if demuxer is indexing (duration == 0 or seekable not yet known)
@@ -1525,12 +1872,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         }
         await Future<void>.delayed(const Duration(milliseconds: 500));
         if (!mounted || _mediaSessionId != sessionId || _resumeToken != token) return;
-        seekable = await _querySeekable();
+        seekable = _querySeekable();
       }
       if (!mounted || _mediaSessionId != sessionId || _resumeToken != token) return;
 
       // Always re-read seekable after waiting
-      seekable ??= await _querySeekable(allowSyncFallback: true);
+      seekable ??= _querySeekable();
       if (!mounted || _mediaSessionId != sessionId || _resumeToken != token) return;
 
       final hasKnownDuration = _player.state.duration > Duration.zero ||
@@ -1585,7 +1932,102 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     }
   }
 
+  final List<String> _yhTempMediaFiles = <String>[];
+
+  final Set<String> _yhHttp2RetriedUrls = <String>{};
+
+  bool _shouldProbeHttp2OnError(String message) {
+    final lower = message.toLowerCase();
+    if (!lower.contains('403') && !lower.contains('failed to open http')) {
+      return false;
+    }
+    final url = _video.value?.videoTrack?.id ?? '';
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+      return false;
+    }
+    if (YomiHttp2Proxy.isHttp2Host(uri.host)) return false;
+    return !_yhHttp2RetriedUrls.contains(url);
+  }
+
+  Future<void> _yhTryHttp2OrFallback(
+    String message, {
+    required bool autoSwitch,
+  }) async {
+    final prefs = _video.value;
+    final url = prefs?.videoTrack?.id ?? '';
+    if (prefs == null || url.isEmpty || !_yhHttp2RetriedUrls.add(url)) {
+      if (autoSwitch) {
+        _finishYhErrSwitch(message);
+      } else {
+        _finishReportPlaybackError(message);
+      }
+      return;
+    }
+    final session = _mediaSessionId;
+    final needsH2 = await YomiPlayerNet.checkNeedsHttp2On403(
+      url,
+      headers: YomiSponsorBlock.clean(prefs.headers),
+    );
+    if (!mounted ||
+        _mediaSessionId != session ||
+        _video.value?.videoTrack?.id != url) {
+      return;
+    }
+    if (needsH2) {
+      AppLogger.logOnce(
+        'player-h2-retry:${Uri.tryParse(url)?.host ?? url}',
+        '[Trình phát] Máy chủ ${Uri.tryParse(url)?.host ?? url} trả HTTP 403 trên HTTP/1.1 nhưng hỗ trợ HTTP/2 – tự phát lại qua /yh_h2',
+        logLevel: LogLevel.info,
+      );
+      YhPlayerOpenState.failed.value = false;
+      unawaited(_openMedia(prefs, _yhCarryPosition()));
+      return;
+    }
+    if (autoSwitch) {
+      _finishYhErrSwitch(message);
+    } else {
+      _finishReportPlaybackError(message);
+    }
+  }
+
+  void _finishYhErrSwitch(String msg) {
+    if (!mounted || _yhLeaving || !YomiPrefs.autoServerSwitch) return;
+    _checkpointOnPlaybackError();
+    final netErr = YomiPlayerNet.isPlayerNetworkError(msg);
+    final netHint = YomiPlayerNet.playerNetworkHint(msg);
+    AppLogger.logOnce(
+      'player-yherr-${widget.episode.id}-${YhPlayerOpenState.errorKind(msg)}',
+      "[Trình phát] Lỗi video không tải được: $msg${netHint != null ? ' ($netHint)' : ''}",
+      logLevel: netErr ? LogLevel.warning : LogLevel.error,
+    );
+    unawaited(_yhDiagnoseOpenFailure(msg));
+    _yhNextServer(tr('lỗi phát'));
+  }
+
+  /// 0.7.2: lần mở đầu qua proxy cục bộ 127.0.0.1 lỗi → thử lại 1 lần.
+  bool _yhLocalRetryDone = false;
+  bool _yhRetryLocalProxyOnce(String message) {
+    if (_yhLocalRetryDone || !YhPlayerOpenState.isLocalProxyOpenFailure(message)) {
+      return false;
+    }
+    final prefs = _video.value;
+    if (prefs == null || !mounted) return false;
+    _yhLocalRetryDone = true;
+    AppLogger.log(
+      '[Trình phát] Mở qua proxy cục bộ lỗi lần đầu – tự thử lại 1 lần (tập "${widget.episode.name}")',
+      logLevel: LogLevel.info,
+    );
+    final pos = _yhCarryPosition();
+    Future.delayed(const Duration(milliseconds: 1200), () {
+      if (mounted) unawaited(_openMedia(prefs, pos));
+    });
+    return true;
+  }
+
   Future<void> _openMedia(VideoPrefs prefs, [Duration? position]) async {
+    if (_yhLeaving) return;
+    YhPlayerOpenState.failed.value = false; // 0.7.2
     final sessionId = ++_mediaSessionId;
     // 0.5.7 (U7): the position handed over by the floating mini player comes
     // first – initState always passes the stored position explicitly, so the
@@ -1599,6 +2041,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     // open() can emit zero positions before its future completes.
     _initialResumeTarget = start;
     _hasResumeTargetCompleted = start <= Duration.zero;
+    _yhUnmetTarget = Duration.zero;
+    _yhEnded = false;
+    _yhPlayedUrl = prefs.videoTrack?.id ?? '';
+    _yhRefusalsAtOpen = YomiChunkProxy.refusalsOf(_yhPlayedUrl);
     _yhLiveStream = false;
     _yhSourceNatureResolved = widget.isLocal;
     _mediaOpenStarted = true;
@@ -1611,23 +2057,44 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     });
     // 0.5.3: play through the same route (Tor / Mihon Proxy / custom proxy)
     // as the source's requests – CDN tokens are often tied to that IP.
+    final rawTrackId = prefs.videoTrack?.id ?? '';
+    final resolvedSource = await YomiPlayerNet.resolvePlayableSource(
+      rawTrackId,
+      isLocal: widget.isLocal,
+    );
+    if (!mounted || _mediaSessionId != sessionId) {
+      if (resolvedSource.tempFilePath != null) {
+        unawaited(_deleteTempFileAsync(resolvedSource.tempFilePath!));
+      }
+      return;
+    }
+    if (resolvedSource.tempFilePath != null) {
+      _yhTempMediaFiles.add(resolvedSource.tempFilePath!);
+    }
     if (!widget.isLocal) {
       await YomiPlayerNet.apply(
         _player,
         widget.episode.manga.value?.sourceId,
-        url: prefs.videoTrack!.id,
+        url: resolvedSource.resource,
       );
     }
     // Only local files on disk are guaranteed seekable on open.
     // Network streams open at Duration.zero and seek via verified doSeek only after
     // demuxer confirms seekability.
     final openStart = widget.isLocal ? start : Duration.zero;
+    // 0.7.2/0.7.3: HTTP/2-only host → qua /yh_h2; MP4 bị chặn DNS → qua DoH (/yh_seg).
+    final playResource = resolvedSource.isLocal
+        ? resolvedSource.resource
+        : await YomiPlayerNet.resolveNetworkStreamUrl(
+            resolvedSource.resource,
+            YomiSponsorBlock.clean(prefs.headers),
+          );
     if (!mounted || _mediaSessionId != sessionId) return;
     try {
       await _player.open(
         playbackMedia(
-          prefs.videoTrack!.id,
-          isLocal: widget.isLocal,
+          playResource,
+          isLocal: resolvedSource.isLocal,
           httpHeaders: YomiSponsorBlock.clean(prefs.headers),
           start: openStart,
         ),
@@ -1648,12 +2115,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     unawaited(_yhVideoWatchdog(sessionId));
     _yhSaveTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
       if (mounted && _player.state.playing) {
-        _setCurrentPosition(true, updateHistory: !_yhHistorySaved);
+        unawaited(_setCurrentPositionAsync(true, updateHistory: !_yhHistorySaved));
       }
     });
     _yhPauseSub ??= _player.stream.playing.listen((p) {
       if (!p && mounted && _currentPosition.value > Duration.zero) {
-        _setCurrentPosition(true);
+        unawaited(_setCurrentPositionAsync(true));
       } else if (p &&
           mounted &&
           (!_yhSourceNatureResolved ||
@@ -1699,7 +2166,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         try {
           final p = _player.platform;
           if (p is NativePlayer) {
-            await p.setProperty('hwdec', next, waitForInitialization: false);
+            await p.setAsync('hwdec', next, waitForInitialization: false);
           }
         } catch (e) {
           AppLogger.log(
@@ -1730,10 +2197,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final until = began.add(const Duration(seconds: 45));
     final hardLimit = began.add(const Duration(minutes: 3));
     var tries = 0;
+    var backedOff = false;
     var reached = false;
     var baseline = Duration.zero;
     var baselineAt = began;
     var lastPos = _player.state.position;
+    var lastMoveAt = began;
     DateTime? okSince;
     bool stale() =>
         !mounted || _mediaSessionId != sessionId || _resumeToken != token;
@@ -1741,11 +2210,45 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       await Future<void>.delayed(const Duration(milliseconds: 500));
       if (stale()) return;
       final st = _player.state;
+      if (tries == 0) {
+        final fit = YomiResumePolicy.fitTarget(start, st.duration);
+        if (fit != start) {
+          AppLogger.log(
+            '[Trình phát] Máy chủ này chỉ dài ${YomiResumePolicy.clock(st.duration)}: phát tiếp từ ${YomiResumePolicy.clock(fit)} thay cho ${YomiResumePolicy.clock(start)}',
+            logLevel: LogLevel.info,
+          );
+          start = fit;
+        }
+      }
       final now = DateTime.now();
       final stable = okSince == null ? Duration.zero : now.difference(okSince);
       // P8F-2: never seek again while the position stands still.
       final advancing = st.position != lastPos;
       lastPos = st.position;
+      if (advancing) lastMoveAt = now;
+      final userSeek = _yhUserSeekAt;
+      if (tries > 0 &&
+          !backedOff &&
+          advancing &&
+          st.position != start &&
+          (userSeek == null || userSeek.isBefore(baselineAt))) {
+        final back = YomiResumePolicy.backOff(
+          target: start,
+          position: st.position,
+          sinceSeek: now.difference(baselineAt),
+        );
+        if (back != null) {
+          AppLogger.log(
+            '[Trình phát] Nguồn tua quá mốc (${YomiResumePolicy.clock(st.position)} thay cho ${YomiResumePolicy.clock(start)}): lùi về ${YomiResumePolicy.clock(back)}',
+            logLevel: LogLevel.info,
+          );
+          backedOff = true;
+          start = back;
+          tries = 0;
+          reached = false;
+          okSince = null;
+        }
+      }
       final step = YomiResumePolicy.step(
         target: start,
         position: st.position,
@@ -1846,6 +2349,16 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     if (stale() || _hasResumeTargetCompleted) return;
     // give up: keep saving the real position from here on
     _hasResumeTargetCompleted = true;
+    _yhUnmetTarget = start;
+    // 0.7.4: the seek left the stream standing still (nothing playable at the
+    // target): step back once instead of leaving the viewer with a spinner.
+    final standing = DateTime.now().difference(lastMoveAt) > const Duration(seconds: 10);
+    if (tries > 0 && standing && _player.state.playing) {
+      final back = start - const Duration(seconds: 60);
+      unawaited(
+        _player.seek(back.isNegative ? Duration.zero : back).catchError((_) {}),
+      );
+    }
     // 0.5.7 (FC32): a resume that did not happen is a warning in the app log.
     AppLogger.log(
       '[Trình phát] Trình phát video không lưu đúng vị trí đã xem: không phát tiếp được tại ${YomiResumePolicy.clock(start)} sau $tries lần tua (tập "${widget.episode.name}"), phát từ vị trí hiện tại ${YomiResumePolicy.clock(_player.state.position)}',
@@ -1859,6 +2372,27 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   StreamSubscription<bool>? _yhPauseSub;
   Duration _initialResumeTarget = Duration.zero;
   bool _hasResumeTargetCompleted = true;
+
+  /// Where a resume that was given up wanted to go (0.7.4): the next server
+  /// tries it again, and the first seconds played from 0:00 do not replace it.
+  Duration _yhUnmetTarget = Duration.zero;
+
+  /// The viewer went back to the first minute: the old place may go.
+  bool _yhRestartAsked = false;
+  DateTime? _yhUserSeekAt;
+
+  void _yhOnUserSeek(Duration to) {
+    _yhUserSeekAt = DateTime.now();
+    _yhRestartAsked = to < const Duration(minutes: 1);
+    // A resume that failed left the video in its first minute: moving around
+    // there is not a decision to give the old place up.
+    if (_currentPosition.value >= const Duration(minutes: 1)) {
+      _yhUnmetTarget = Duration.zero;
+    }
+  }
+
+  /// Last position that was not a reset to 0.
+  Duration _yhLastPlayed = Duration.zero;
   // Permission/font setup can pause the route before open(). The initial
   // position event is zero and must not erase the previous session's progress.
   bool _mediaOpenStarted = false;
@@ -2223,18 +2757,55 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     return hasVideoCodec && !hasAudioCodec;
   }
 
+  final Set<String> _yhDiagnosedUrls = <String>{};
+
+  /// 0.7.1: "Failed to open http…" → hỏi lại máy chủ (playlist + đoạn đầu)
+  /// để nói rõ nguyên nhân (403 Cloudflare, trang chặn, không kết nối được).
+  Future<void> _yhDiagnoseOpenFailure(String message) async {
+    if (!message.toLowerCase().contains('failed to open http')) return;
+    final v = _video.value;
+    final url = v?.videoTrack?.id ?? '';
+    if (!url.startsWith('http') || !_yhDiagnosedUrls.add(url)) return;
+    final session = _mediaSessionId;
+    final why = await YomiPlayerNet.diagnoseStreamFailure(
+      url,
+      headers: v?.headers,
+    );
+    if (why == null || !mounted) return;
+    // Rà mã r2 (R-TB3): ghi nhật ký luôn, nhưng chỉ báo người dùng khi vẫn
+    // đang ở đúng phiên phát (chưa tự đổi sang máy chủ khác).
+    final stillSame = _mediaSessionId == session && _video.value?.videoTrack?.id == url;
+    AppLogger.logOnce(
+      'player-diag-${url.hashCode}',
+      '[Trình phát] Chẩn đoán tập "${widget.episode.name}": $why',
+      logLevel: LogLevel.warning,
+    );
+    if (!stillSame) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text(
+          tr(
+            'Không phát được: {why}. Hãy chọn máy chủ/chất lượng khác, bật Tor/VPN trong VPN & DNS, hoặc báo tác giả tiện ích.',
+            {'why': why},
+          ),
+        ),
+      ),
+    );
+  }
+
   void _checkpointOnPlaybackError() {
     // Save VOD progress before an actual playback failure or server switch.
     if (_currentPosition.value > const Duration(seconds: 5)) {
-      try {
-        _setCurrentPosition(true);
-      } catch (_) {}
+      unawaited(_setCurrentPositionAsync(true).catchError((_) {}));
     }
   }
 
   void _reportPlaybackError(String error) {
     final message = error.trim();
     if (message.isEmpty) return;
+    // 0.7.4: a missing shader file was reported as a video that failed to load.
+    if (isShaderFileError(message)) return _shaderFailed(message);
     if (!isAudioDecoderInitializationError(message)) {
       // 0.5.7 (FC32): with a single server, a local file or a torrent – or
       // with automatic server switching off – nobody logged a video that
@@ -2243,17 +2814,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       final lower = message.toLowerCase();
       if (lower.contains('subtitle') || lower.contains('font')) return;
       if (_handleRejectedSeek(message)) return;
-      _checkpointOnPlaybackError();
-      // 0.6.6 (logs 16: "Failed to recognize file format" ×3): mpv got bytes
-      // that are not a video – usually a block/expired-link page of the host.
-      final hint = lower.contains('recognize file format')
-          ? ' – ${tr('máy chủ phát trả về dữ liệu không phải video (thường là trang chặn hoặc liên kết đã hết hạn): chọn máy chủ khác, tải lại danh sách tập hoặc mở tập bằng WebView')}'
-          : '';
-      AppLogger.logOnce(
-        'player-load-${widget.episode.id}-${message.hashCode}',
-        '[Trình phát] Lỗi video không tải được – tập "${widget.episode.name}": $message$hint',
-        logLevel: LogLevel.error,
-      );
+      if (_yhRetryLocalProxyOnce(message)) return; // 0.7.2
+      if (_shouldProbeHttp2OnError(message)) {
+        unawaited(_yhTryHttp2OrFallback(message, autoSwitch: false));
+        return;
+      }
+      _finishReportPlaybackError(message);
       return;
     }
     if (_audioFallbackInProgress) {
@@ -2261,6 +2827,26 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       return;
     }
     unawaited(_recoverFromAudioDecoderError(message));
+  }
+
+  void _finishReportPlaybackError(String message) {
+    if (!mounted || _yhLeaving) return;
+    final lower = message.toLowerCase();
+    YhPlayerOpenState.failed.value = true; // 0.7.2: ẩn vòng quay khi đã lỗi
+    _checkpointOnPlaybackError();
+    // 0.6.6 (logs 16: "Failed to recognize file format" ×3): mpv got bytes
+    // that are not a video – usually a block/expired-link page of the host.
+    final netErr = YomiPlayerNet.isPlayerNetworkError(message);
+    final netHint = YomiPlayerNet.playerNetworkHint(message);
+    final hint = lower.contains('recognize file format')
+        ? ' – ${tr('máy chủ phát trả về dữ liệu không phải video (thường là trang chặn hoặc liên kết đã hết hạn): chọn máy chủ khác, tải lại danh sách tập hoặc mở tập bằng WebView')}'
+        : (netHint != null ? ' – $netHint' : '');
+    AppLogger.logOnce(
+      'player-load-${widget.episode.id}-${YhPlayerOpenState.errorKind(message)}',
+      '[Trình phát] Lỗi video không tải được – tập "${widget.episode.name}": $message$hint',
+      logLevel: netErr ? LogLevel.warning : LogLevel.error,
+    );
+    unawaited(_yhDiagnoseOpenFailure(message));
   }
 
   Future<void> _recoverFromAudioDecoderError(String message) async {
@@ -2313,28 +2899,45 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     }
   }
 
+  Future<void> _prewarmNavigationAndPosition() async {
+    try {
+      final freshPos = await _streamController.getCurrentPositionAsync();
+      if (mounted && !_mediaOpenStarted) {
+        _currentPosition.value = freshPos;
+      }
+      await _streamController.prewarmChapterNavigation();
+    } catch (_) {}
+  }
+
   Future<void> _loadAndroidFont() async {
     if (Platform.isAndroid && useLibass) {
       try {
         final subDir = await getApplicationDocumentsDirectory();
         final fontPath = path.join(subDir.path, 'subfont.ttf');
-        // 0.6.7 (Antigravity PLAYER_STALL_067 hạng 3): chỉ ghi phông 6,2 MB khi
-        // chưa có hoặc khác kích thước, không ghi lại mỗi lần mở trình phát.
-        final data = await rootBundle.load('assets/fonts/subfont.ttf');
         final fontFile = File(fontPath);
-        if (!await fontFile.exists() || await fontFile.length() != data.lengthInBytes) {
-          final bytes = data.buffer.asInt8List(
-            data.offsetInBytes,
-            data.lengthInBytes,
-          );
-          await fontFile.create(recursive: true);
-          await fontFile.writeAsBytes(bytes);
+        const fontLenKey = 'subfont_len_v1';
+        final cachedLen = YomiPrefs.get<int>(fontLenKey, -1);
+        final exists = await fontFile.exists();
+        final diskLen = exists ? await fontFile.length() : -1;
+        // 0.7.1: avoid loading the 6.2 MB font asset into Dart memory when
+        // disk length already matches the recorded asset byte length.
+        if (!exists || diskLen <= 0 || cachedLen != diskLen) {
+          final data = await rootBundle.load('assets/fonts/subfont.ttf');
+          if (!exists || diskLen != data.lengthInBytes) {
+            final bytes = data.buffer.asInt8List(
+              data.offsetInBytes,
+              data.lengthInBytes,
+            );
+            await fontFile.create(recursive: true);
+            await fontFile.writeAsBytes(bytes);
+          }
+          await YomiPrefs.set(fontLenKey, data.lengthInBytes);
         }
-        await (_player.platform as NativePlayer).setProperty(
+        await (_player.platform as NativePlayer).setAsync(
           'sub-fonts-dir',
           subDir.path,
         );
-        await (_player.platform as NativePlayer).setProperty(
+        await (_player.platform as NativePlayer).setAsync(
           'sub-font',
           'Droid Sans Fallback',
         );
@@ -2376,6 +2979,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   @override
   void dispose() {
+    YhPlayerOpenState.reset();
+    _yhStallPoll?.cancel();
+    _yhStall.dispose();
     _mediaSessionId++;
     _activeResumeSession = 0;
     _resumeToken++;
@@ -2391,21 +2997,16 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _subSpeedController.removeListener(_onSubSpeedChanged);
     _subSettingsSub?.close();
     WidgetsBinding.instance.removeObserver(this);
-    try {
-      _setCurrentPosition(true, saveWatchTime: true);
-    } catch (e) {
-      // 0.5.7 (FC32): the exit position could not be handed to storage.
-      AppLogger.log(
-        '[Trình phát] Trình phát video không lưu đúng vị trí đã xem khi thoát – tập "${widget.episode.name}": $e',
-        logLevel: LogLevel.error,
-      );
-    }
-    unawaited(dbWriteQueue.flush());
+    final exitPos = _currentPosition.value;
+    final exitTotal = _currentTotalDuration.value;
+    final exitElapsed = _watchStopwatch.elapsed.inSeconds;
+    unawaited(_persistOnDisposeAsync(exitPos, exitTotal, exitElapsed));
     final playerCleanup = disposePlaybackSession(
       listenerCancellations: [
         _completed.cancel(),
         _currentPositionSub.cancel(),
         _playerErrorSub.cancel(),
+        _shaderLogSub.cancel(),
         _currentTotalDurationSub.cancel(),
         if (_yhBufSub != null) _yhBufSub!.cancel(),
         if (_yhErrSub != null) _yhErrSub!.cancel(),
@@ -2421,12 +3022,22 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     );
     // 0.4.3 (Feature Check 34): "Video không thoát được" is now logged when
     // releasing the player fails or hangs.
+    final tempFilesToDelete = _handedOff
+        ? const <String>[]
+        : List<String>.of(_yhTempMediaFiles);
+    if (!_handedOff) {
+      _yhTempMediaFiles.clear();
+    }
     unawaited(
       playerCleanup.timeout(const Duration(seconds: 8)).catchError((Object e) {
         AppLogger.log(
           '[Trình phát] Video không thoát được hoàn toàn (giải phóng trình phát lỗi hoặc quá 8 giây) – tập "${widget.episode.name}": $e',
           logLevel: LogLevel.error,
         );
+      }).whenComplete(() {
+        for (final path in tempFilesToDelete) {
+          unawaited(_deleteTempFileAsync(path));
+        }
       }),
     );
     _currentPosition.dispose();
@@ -2442,10 +3053,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _skipPhase.dispose();
     _subDelayController.dispose();
     _subSpeedController.dispose();
-    if (!isDesktop) _setLandscapeMode(false);
+    // The web player taking over has already asked for landscape.
+    if (!isDesktop && !_yhLeaving) _setLandscapeMode(false);
     discordRpc?.showIdleText();
     discordRpc?.showOriginalTimestamp();
-    _streamController.keepAliveLink?.close();
+    // keepAliveLink is closed inside _persistOnDisposeAsync after flush().
     if (widget.isTorrent && !_handedOff) {
       for (final hash in widget.infoHashList) {
         MTorrentServer().removeTorrent(hash);
@@ -2454,17 +3066,81 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     super.dispose();
   }
 
-  void _setCurrentPosition(
+  Future<void> _deleteTempFileAsync(String filePath) async {
+    try {
+      final f = File(filePath);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+
+  /// At the very end only because the host refused the rest of the file.
+  bool get _yhFalseEnd =>
+      _yhStreamRefused &&
+      _player.state.duration - _currentPosition.value <
+          const Duration(minutes: 1);
+
+  Future<void> _persistOnDisposeAsync(
+    Duration pos,
+    Duration? total,
+    int elapsedSeconds,
+  ) async {
+    final falseEnd = _yhFalseEnd;
+    try {
+      final blocker = YomiResumePolicy.persistBlocker(
+        mediaOpenStarted: _mediaOpenStarted,
+        live: _yhLiveStream,
+        natureResolved: _yhSourceNatureResolved,
+        targetCompleted: _hasResumeTargetCompleted,
+        pendingTarget: _initialResumeTarget,
+        unmetTarget: _yhUnmetTarget,
+        position: _currentPosition.value,
+      );
+      if (blocker != 'not-opened') {
+        if (blocker == 'live' || blocker == 'unresolved') {
+          await _streamController.setHistoryUpdate(
+            elapsedSeconds: elapsedSeconds,
+          );
+        } else if (blocker == null) {
+          if (pos > Duration.zero && !falseEnd) {
+            await _streamController.saveCurrentPositionAsync(
+              pos,
+              total,
+              save: true,
+            );
+            AppLogger.log(
+              '[Trình phát] Đã lưu vị trí ${YomiResumePolicy.clock(pos)} khi thoát – tập "${widget.episode.name}"',
+              logLevel: LogLevel.info,
+            );
+          }
+          await _streamController.setHistoryUpdate(
+            elapsedSeconds: elapsedSeconds,
+          );
+        }
+      }
+      await dbWriteQueue.flush();
+    } catch (e) {
+      AppLogger.log(
+        '[Trình phát] Trình phát video không lưu đúng vị trí đã xem khi thoát – tập "${widget.episode.name}": $e',
+        logLevel: LogLevel.error,
+      );
+    } finally {
+      _streamController.keepAliveLink?.close();
+    }
+  }
+
+  Future<void> _setCurrentPositionAsync(
     bool save, {
     bool saveWatchTime = false,
     bool updateHistory = true,
-  }) {
+  }) async {
     final blocker = YomiResumePolicy.persistBlocker(
       mediaOpenStarted: _mediaOpenStarted,
       live: _yhLiveStream,
       natureResolved: _yhSourceNatureResolved,
       targetCompleted: _hasResumeTargetCompleted,
       pendingTarget: _initialResumeTarget,
+      unmetTarget: _yhUnmetTarget,
+      position: _currentPosition.value,
     );
     if (blocker == 'not-opened') return;
     // 0.4.5 & 0.5.4: Live streams (including live with sliding DVR buffer duration > 0)
@@ -2473,7 +3149,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     if (blocker == 'live' || blocker == 'unresolved') {
       if (updateHistory || saveWatchTime) {
         _yhHistorySaved = true;
-        _streamController.setHistoryUpdate(
+        await _streamController.setHistoryUpdate(
           elapsedSeconds: saveWatchTime ? _watchStopwatch.elapsed.inSeconds : 0,
         );
       }
@@ -2482,14 +3158,17 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     // A backend can briefly report the seek target and then restart from zero.
     // Only the resume coordinator can confirm stable playback or time out.
     if (blocker != null) return;
-    _streamController.setCurrentPosition(
+    // 0.7.4: 0 is what a failing or closing stream reports. Saving it erased
+    // the place the viewer had reached.
+    if (_currentPosition.value == Duration.zero || _yhFalseEnd) return;
+    await _streamController.saveCurrentPositionAsync(
       _currentPosition.value,
       _currentTotalDuration.value,
       save: save,
     );
     if (updateHistory || saveWatchTime) {
       _yhHistorySaved = true;
-      _streamController.setHistoryUpdate(
+      await _streamController.setHistoryUpdate(
         elapsedSeconds: saveWatchTime ? _watchStopwatch.elapsed.inSeconds : 0,
       );
     }
@@ -2523,7 +3202,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       currentVideo: _video.value,
       onSelect: (quality) async {
         final resume = _yhCarryPosition();
-        _setCurrentPosition(true);
+        await _setCurrentPositionAsync(true);
         if (quality.isLocal && widget.isLocal) {
           _video.value = quality;
           await _player.setVideoTrack(quality.videoTrack!);
@@ -2769,7 +3448,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     return ChaptersSectionWidget(
       chapterMarks: _chapterMarks.value,
       currentChapterMark: _currentChapterMark,
-      onSeek: (ms) => _player.seek(Duration(milliseconds: ms)),
+      onSeek: (ms) => _player.userSeek(Duration(milliseconds: ms)),
       onDone: () => _popSettings(context),
     );
   }
@@ -2875,7 +3554,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           if (_video.value?.videoTrack?.id == quality.videoTrack?.id) return;
           // 0.5.7 (U7): keep the position across the switch.
           final resume = _yhCarryPosition();
-          _setCurrentPosition(true);
+          unawaited(_setCurrentPositionAsync(true)); // 0.7.2 (L1: không ghi Isar đồng bộ)
           if (quality.isLocal && widget.isLocal) {
             _video.value = quality;
             unawaited(_player.setVideoTrack(quality.videoTrack!));
@@ -2966,7 +3645,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     }
     _fit.value = fit;
     _key.currentState?.update(fit: fit);
-    BotToast.showText(
+    yhToastText(
       onlyOne: true,
       align: const Alignment(0, 0.90),
       duration: const Duration(seconds: 1),
@@ -3059,7 +3738,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       // player, bypassing the PopScope that makes the remote Back hide the
       // panel first.
       onBack: _goBackToDetail,
-      onRestart: () => _player.seek(Duration.zero),
+      onRestart: () {
+        _yhUnmetTarget = Duration.zero;
+        unawaited(_player.userSeek(Duration.zero));
+      },
       onSettings: () {
         // On TV the settings open as the docked side panel; phones/desktop keep
         // the bottom-sheet menu.
@@ -3103,7 +3785,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
             );
             // 0.5.7 (U7): keep the position across the switch.
             final resume = _yhCarryPosition();
-            _setCurrentPosition(true);
+            unawaited(_setCurrentPositionAsync(true));
             unawaited(_switchRemoteSource(prefs, resume));
           },
         ),
@@ -3533,7 +4215,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       return;
     }
     _routeExitInProgress = true;
-    _setCurrentPosition(true);
+    unawaited(_setCurrentPositionAsync(true));
     _handedOff = true;
     if (isDesktop && ref.read(fullscreenProvider)) {
       await _exitDesktopFullScreen();
@@ -3544,7 +4226,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       episodeId: episodeId,
       title:
           '${widget.episode.manga.value?.name ?? ''} – ${widget.episode.name ?? ''}',
+      tempFiles: List<String>.of(_yhTempMediaFiles),
     );
+    _yhTempMediaFiles.clear();
     restoreSystemUI();
     await _retireVideoTexture();
     if (!mounted) return;
@@ -3596,7 +4280,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           '[Trình phát] Không bật được Hình trong hình: $e',
           logLevel: LogLevel.warning,
         );
-        BotToast.showText(
+        yhToastText(
           text: tr('Không bật được Hình trong hình: {p0}', {'p0': e}),
         );
       }
@@ -3614,9 +4298,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     } else if (e is PipDidStop || e is PipClosed || e is PipRestore) {
       if (_inPip) setState(() => _inPip = false);
       // 0.5.7 (U7): closing the PiP window is an exit – keep the position.
-      try {
-        _setCurrentPosition(true);
-      } catch (_) {}
+      unawaited(_setCurrentPositionAsync(true).catchError((_) {}));
     }
   }
 
@@ -3817,6 +4499,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           )
         else
           const SizedBox.expand(),
+        _stallIndicator(),
         Stack(
           alignment: AlignmentDirectional.center,
           children: [
@@ -4111,6 +4794,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           canPop: !isLocked && !backPip,
           onPopInvokedWithResult: (didPop, result) {
             if (didPop) return;
+            // Every PopScope of the route hears a blocked Back: the TV settings
+            // panel handles its own, and this one left the player (0.7.4).
+            if (isTv && _tvSettingsOpen) return;
             if (isLocked) {
               _revealControls.value++;
               return;
@@ -4144,7 +4830,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   /// touch input. Reuses the existing player + episode-navigation methods.
   Widget _wrapWithPlayerShortcuts(Widget child) {
     void seekBy(int seconds) {
-      _player.seek(_player.state.position + Duration(seconds: seconds));
+      _player.userSeek(_player.state.position + Duration(seconds: seconds));
     }
 
     return CallbackShortcuts(
