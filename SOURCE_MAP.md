@@ -1,20 +1,20 @@
-# SOURCE_MAP - YomiHub-Plugin-Film-Anime (0.7.4)
+# SOURCE_MAP - YomiHub-Plugin-Film-Anime (0.7.5)
 
 - **Plugin ID:** `yomihub-plugin-film-anime`
 - **Package Dart:** `yomihub_plugin_film_anime`
 - **Tên hiển thị (VI):** Phim & Truyền hình (Film/Anime)
 - **Hiển thị trên Android TV (`tvPluginIds`):** Có
-- **Phiên bản đồng bộ:** `0.7.4` (`minAppVersion`: `0.7.4`)
-- **Thời gian sinh (local):** `2026-12-24 23:20:07 +07:00`
-- **Thời gian sinh (UTC):** `2026-12-24T16:20:07Z`
+- **Phiên bản đồng bộ:** `0.7.5` (`minAppVersion`: `0.7.5`)
+- **Thời gian sinh (local):** `2026-12-28 20:51:53 +07:00`
+- **Thời gian sinh (UTC):** `2026-12-28T13:51:53Z`
 - **Tổng số tệp nguồn:** `69`
-- **Tổng dung lượng:** `924570` bytes
-- **Ghi chú dữ liệu `manifest_patch_074.json`:** Không tìm thấy thư mục data hiện có; cần tính lại size & sha256 trên repo đích.
+- **Tổng dung lượng:** `933814` bytes
+- **Ghi chú dữ liệu `manifest_patch_075.json`:** Không tìm thấy thư mục data hiện có; cần tính lại size & sha256 trên repo đích.
 - **Bảo toàn repo đích:** Giữ nguyên `LICENSE` (GPL-3.0) và thư mục `A.I Brain - Second Brain/` khi chép `source/` và `SOURCE_MAP.md` vào repo đích.
 
 | # | Nguồn (`overlay/...`) | Đích (`source/...`) | Kích thước (bytes) | SHA-256 |
 |---:|---|---|---:|---|
-| 1 | `overlay/lib/modules/anime/anime_player_view.dart` | `source/lib/modules/anime/anime_player_view.dart` | 193023 | `5e755aaca006f5144c28003b525c03ad2c5b011786db0af166eb38d676293ccb` |
+| 1 | `overlay/lib/modules/anime/anime_player_view.dart` | `source/lib/modules/anime/anime_player_view.dart` | 193670 | `4715ee8c9ea37fd8ffc04ba75fe80d1e2f7fc35cca9f92b03c7ca9e0784351ea` |
 | 2 | `overlay/lib/modules/anime/providers/anime_player_controller_provider.dart` | `source/lib/modules/anime/providers/anime_player_controller_provider.dart` | 11983 | `cef72e5d445f8f37515ca37f32ff6e6cf3af7d8dcedf2c9abe9321cacad56dae` |
 | 3 | `overlay/lib/modules/anime/providers/anime_player_controller_provider.g.dart` | `source/lib/modules/anime/providers/anime_player_controller_provider.g.dart` | 2982 | `a0647c7b5e16e7dbdfb37df3a9c145e0233d49e67468d2db945d6b9249837ada` |
 | 4 | `overlay/lib/modules/anime/providers/auto_play_next_provider.dart` | `source/lib/modules/anime/providers/auto_play_next_provider.dart` | 764 | `9c72fd9ac0b596f87a3e6dd9ce41d3966bffe00cfd92bdfa8231fb53f3a13ac8` |
@@ -44,8 +44,8 @@
 | 28 | `overlay/lib/modules/anime/widgets/tv_player_controls.dart` | `source/lib/modules/anime/widgets/tv_player_controls.dart` | 44954 | `a1c392d6c92bc68122ad6130ab8d78f41cc2f2bc01779b7508e5cb6c6eb7c355` |
 | 29 | `overlay/lib/modules/anime/widgets/tv_player_settings_panel.dart` | `source/lib/modules/anime/widgets/tv_player_settings_panel.dart` | 19336 | `1c26aa2857a6548b9aab8e6021ef77cd5768ad789c0d0658d570a0addc0e53d6` |
 | 30 | `overlay/lib/modules/anime/widgets/unified_settings_sheet.dart` | `source/lib/modules/anime/widgets/unified_settings_sheet.dart` | 34754 | `e5ff9d6eece5c3e60d57737ca000f6b85259c259a01b057eb21a68d2088537b7` |
-| 31 | `overlay/lib/modules/library/tv_home/tv_anime_home_view.dart` | `source/lib/modules/library/tv_home/tv_anime_home_view.dart` | 64763 | `d53d32c590fb50d2b1f1caa975d6ed641b23b5e5f6e07d7b9be4fbe3fe6f5d96` |
-| 32 | `overlay/lib/modules/manga/detail/tv/tv_anime_detail_view.dart` | `source/lib/modules/manga/detail/tv/tv_anime_detail_view.dart` | 36802 | `2641b0850536b9905d539de2802618718b460a9face21a20afa64ad1b8ebc7ed` |
+| 31 | `overlay/lib/modules/library/tv_home/tv_anime_home_view.dart` | `source/lib/modules/library/tv_home/tv_anime_home_view.dart` | 64968 | `44a14627eb8db06ebcd7ad8f0962d0e065a1a6aaa2c69e7bb2fd64dfdec7fb15` |
+| 32 | `overlay/lib/modules/manga/detail/tv/tv_anime_detail_view.dart` | `source/lib/modules/manga/detail/tv/tv_anime_detail_view.dart` | 36878 | `4f1d01f341f88123801a5450713daff6bceea889d6c60ead8f2e549909175cf3` |
 | 33 | `overlay/lib/services/anime_extractors/dood_extractor.dart` | `source/lib/services/anime_extractors/dood_extractor.dart` | 1914 | `a24f52ab1cae27c5533041c7cfbedac72387114f14f1481ba1970f6cc6aa5548` |
 | 34 | `overlay/lib/services/anime_extractors/filemoon.dart` | `source/lib/services/anime_extractors/filemoon.dart` | 2523 | `28e17308dae7f20335fb6c96af9438317d1f5684c7fd554f0db94b73296284e8` |
 | 35 | `overlay/lib/services/anime_extractors/gogocdn_extractor.dart` | `source/lib/services/anime_extractors/gogocdn_extractor.dart` | 4504 | `2dee893d88a8b90ea981455d2edfeabc829984cc163e47c5354e7166fa692888` |
@@ -64,8 +64,8 @@
 | 48 | `overlay/lib/services/anime_extractors/your_upload_extractor.dart` | `source/lib/services/anime_extractors/your_upload_extractor.dart` | 1273 | `3a51b5052d77f477822e02c530d0b8c7d6d6ee75925a1be40c09425cd5a4147e` |
 | 49 | `overlay/lib/services/aniskip.dart` | `source/lib/services/aniskip.dart` | 2729 | `41445eec25611b3a0ad898957c153845e868be38c98887df1ab1a3e465c7bca0` |
 | 50 | `overlay/lib/services/aniskip.g.dart` | `source/lib/services/aniskip.g.dart` | 1527 | `59020b49967f69746e30f4523dfd059000d69549f1f667e90a5bb0bfee06cbec` |
-| 51 | `overlay/lib/services/fetch_subtitles.dart` | `source/lib/services/fetch_subtitles.dart` | 21695 | `4e7a26249a216939f13ffc9905a9687817b24fffe100e4358c09549a56588dec` |
-| 52 | `overlay/lib/yomihub/net/chunk_proxy.dart` | `source/lib/yomihub/net/chunk_proxy.dart` | 25816 | `b0ca55ce655430cbd26d84171bf427a365e278f2b9d2782b8e76974463007272` |
+| 51 | `overlay/lib/services/fetch_subtitles.dart` | `source/lib/services/fetch_subtitles.dart` | 24565 | `bd7f2ce4ee03be6b5d712cbddcd2a9e0b4bb2b2e2b666ea8736817c95be6a01c` |
+| 52 | `overlay/lib/yomihub/net/chunk_proxy.dart` | `source/lib/yomihub/net/chunk_proxy.dart` | 26169 | `516f930cd13a5d3e3201eab4e5b53ccdd7ffcf04fb23e82e4b4a3b6fa613c856` |
 | 53 | `overlay/lib/yomihub/net/loopback_bypass.dart` | `source/lib/yomihub/net/loopback_bypass.dart` | 2780 | `7f01dfbb65e26ce39873f654f87e7853ad7161740c4a424769ca59f018907d2e` |
 | 54 | `overlay/lib/yomihub/net/media_sniffer.dart` | `source/lib/yomihub/net/media_sniffer.dart` | 7236 | `a5c1dbd158a48ac9c637c98a65a80668043ff8b7ad481f62599924d2b3f70acc` |
 | 55 | `overlay/lib/yomihub/player/custom_buttons_gallery.dart` | `source/lib/yomihub/player/custom_buttons_gallery.dart` | 10166 | `1908e65f44ca58a3859ebd1eeb593374201962fb7805bba39303dc25647a10a5` |
@@ -76,10 +76,10 @@
 | 60 | `overlay/lib/yomihub/player/shorts_detect.dart` | `source/lib/yomihub/player/shorts_detect.dart` | 7071 | `ccf8925c4f6b07eedef16bdedf259d42057612a0a4a2758ccfdf342227f1f9ec` |
 | 61 | `overlay/lib/yomihub/player/shorts_store.dart` | `source/lib/yomihub/player/shorts_store.dart` | 10635 | `ff40e17ee9f7de8817cb218dfd978f3dcfa1fd5e492cb44bb4adc3886b4c33a5` |
 | 62 | `overlay/lib/yomihub/player/sponsorblock.dart` | `source/lib/yomihub/player/sponsorblock.dart` | 2446 | `3b80859e5232dd69db12be0f0965c5f42d53ab92e31b5fd42df1a68ed36557c6` |
-| 63 | `overlay/lib/yomihub/player/web_player.dart` | `source/lib/yomihub/player/web_player.dart` | 33658 | `2a4786408f205342c3da23fc424c211f7159b42a4b665e743acbd14f72055b85` |
-| 64 | `overlay/lib/yomihub/player/yomi_mini_player.dart` | `source/lib/yomihub/player/yomi_mini_player.dart` | 10961 | `67e71fad5ad70af36424c6f904e41a1c9e7b6b637f146e2ac691d2860cae3c80` |
+| 63 | `overlay/lib/yomihub/player/web_player.dart` | `source/lib/yomihub/player/web_player.dart` | 36153 | `bc6a5cfc2c46bbeda650f5b408b936268acdf1d6de8e02751d44cb5c544e1665` |
+| 64 | `overlay/lib/yomihub/player/yomi_mini_player.dart` | `source/lib/yomihub/player/yomi_mini_player.dart` | 13383 | `f73f32869eb53bb352327ff9e85ae5e59f3ced3da074eebca1e50d7f3aae446b` |
 | 65 | `overlay/lib/yomihub/player/yomi_pip.dart` | `source/lib/yomihub/player/yomi_pip.dart` | 8671 | `f2ffe16efaa673c69e023ec3be7ac9d7c83495a47a4fafd707777f948f9ad07a` |
-| 66 | `overlay/lib/yomihub/player/yomi_shorts.dart` | `source/lib/yomihub/player/yomi_shorts.dart` | 29794 | `bd21a32a9ac6d3d5f4a9832d588db62bd9c8919d13568af8d4240c2215f02dd4` |
+| 66 | `overlay/lib/yomihub/player/yomi_shorts.dart` | `source/lib/yomihub/player/yomi_shorts.dart` | 29944 | `0a26a095df9ad990f70bd7f0a223d2cadb312c2ac7ab4c154476fc7a14aa321e` |
 | 67 | `overlay/lib/yomihub/savior/savior.dart` | `source/lib/yomihub/savior/savior.dart` | 16318 | `0cd58eed7f83874ef5fbb89350519a9070480876b7ba482f2d61c4aa43bf6462` |
-| 68 | `overlay/lib/yomihub/savior/savior_screen.dart` | `source/lib/yomihub/savior/savior_screen.dart` | 6744 | `33c1c7a20071220172fa102e5da7b33833fd9d5f3aa46980169571b58ade8939` |
+| 68 | `overlay/lib/yomihub/savior/savior_screen.dart` | `source/lib/yomihub/savior/savior_screen.dart` | 6770 | `93cd7470c802e7e34e4cd651a96218ca58ec1abc6a1463ec3cf316013a00b922` |
 | 69 | `overlay/lib/yomihub/savior/video_url_extractor.dart` | `source/lib/yomihub/savior/video_url_extractor.dart` | 4074 | `c0b5832ff502f3be81bd210219c7100c7db4777d97058ff05bc9678fe508e629` |
