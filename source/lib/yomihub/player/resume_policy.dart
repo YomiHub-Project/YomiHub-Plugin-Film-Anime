@@ -161,6 +161,36 @@ class YomiResumePolicy {
         left > total * 0.1;
   }
 
+  /// 0.7.6: the episode "ended" although nothing was ever played. When every
+  /// part of a playlist fails, mpv skips from one to the next and reports a
+  /// normal end within seconds; the episode was then marked as watched and the
+  /// next one opened, which did the same.
+  static bool jumpedToEnd({
+    required Duration longestRun,
+    required Duration start,
+    required Duration total,
+    required bool userSeeked,
+  }) =>
+      !userSeeked &&
+      longestRun < const Duration(seconds: 5) &&
+      total - start > const Duration(minutes: 1);
+
+  /// 0.7.6: is [position] in the last minute although too little time went by
+  /// since the file was opened to get there? A server whose parts cannot be read
+  /// reports its own end; that place was then carried to the next server, where
+  /// an unseen episode began at its end and was marked as watched.
+  static bool neverReached({
+    required Duration position,
+    required Duration start,
+    required Duration total,
+    required Duration sinceOpen,
+    required bool userSeeked,
+  }) =>
+      !userSeeked &&
+      total - start > const Duration(minutes: 1) &&
+      total - position <= const Duration(minutes: 1) &&
+      position - start > sinceOpen * 4 + const Duration(seconds: 30);
+
   /// 0.7.4: a resume to [unmetTarget] was given up and the episode is running
   /// from its start instead. For the first minute the target is still what the
   /// viewer wants; after that they are watching from here.

@@ -1,3 +1,5 @@
+import 'package:mangayomi/yomihub/player/mpv_warm.dart';
+import 'package:mangayomi/yomihub/player/web_engine.dart';
 import 'package:mangayomi/yomihub/player/user_seek.dart';
 import 'package:mangayomi/yomihub/player/stall_watch.dart';
 import 'package:mangayomi/yomihub/player/youtube_link.dart';
@@ -73,6 +75,7 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/aniskip.dart';
 import 'package:mangayomi/services/get_video_list.dart';
+import 'package:mangayomi/modules/more/settings/browse/providers/browse_state_provider.dart';
 import 'package:mangayomi/services/torrent_server.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/language.dart';
@@ -81,6 +84,8 @@ import 'package:mangayomi/yomihub/merge/chapter_origins.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/yomihub/player/yomi_pip.dart';
 import 'package:mangayomi/yomihub/player/rejected_seek.dart';
+import 'package:mangayomi/yomihub/player/web_stream.dart';
+import 'package:mangayomi/modules/manga/download/download_page_widget.dart';
 import 'package:mangayomi/yomihub/player/sponsorblock.dart';
 import 'package:mangayomi/yomihub/i18n/yomi_tr.dart';
 import 'package:mangayomi/yomihub/player/yomi_mini_player.dart';
@@ -113,16 +118,41 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
   bool desktopFullScreenPlayer = false;
   bool _episodeReplacementInProgress = false;
 
-  /// Set when the native player hands over to the site's own player. It takes
-  /// its place inside this route: go_router did not know about a route replaced
-  /// with Navigator, kept the player in its list and built it again later.
+  /// 0.7.6: servers of the site's own player and streams for mpv are played by
+  /// the same screen; this says which kind is on, null = by what there is.
+  /// The screen is swapped inside this route: go_router did not know about a
+  /// route replaced with Navigator and built the old player again later.
+  bool? _onWeb;
   List<vid.Video>? _webServers;
-  Duration? _webStart;
+  vid.Video? _startWith;
+  Duration? _startAt;
+  int _round = 0;
+
+  /// 0.7.6: the film found inside a web page, and that page. It is tried once:
+  /// when it fails, the page keeps the episode.
+  vid.Video? _streamOfPage;
+  String? _streamPage;
+  bool _streamTried = false;
+
+  /// The stream of a page found a moment ago (going back to an episode).
+  void _useKnownStream(List<vid.Video> servers) {
+    if (_streamTried || !YomiWebPlayer.autoNative) return;
+    for (final s in servers) {
+      final page = YomiWebStream.pageOf(s);
+      final known = YomiWebStream.cached(page);
+      if (known == null) continue;
+      _streamOfPage = known;
+      _streamPage = page;
+      _streamTried = true;
+      return;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
+    unawaited(warmMpv());
     _loadEpisodeAsync();
   }
 
@@ -160,6 +190,8 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
       backgroundColor: Colors.black,
       extendBodyBehindAppBar: true,
       appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
         title: const Text(''),
         leading: IconButton(
           color: Colors.white,
@@ -173,7 +205,10 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
           },
         ),
       ),
-      body: const ProgressCenter(),
+      // The same spinner as the player's, so opening looks like one step.
+      body: const Center(
+        child: CircularProgressIndicator(color: Color(0xFFFFFFFF)),
+      ),
     );
   }
 
@@ -199,14 +234,6 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
         );
       }
       return _buildLoading();
-    }
-    final handedOver = _webServers;
-    if (handedOver != null) {
-      return YomiWebPlayer(
-        episode: episode,
-        servers: handedOver,
-        startAt: _webStart,
-      );
     }
     final defaultSubtitleLang = ref.watch(defaultSubtitleLangStateProvider);
     ref.listen(getVideoListProvider(episode: episode), (previous, next) {
@@ -264,17 +291,31 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
         // YomiHub: servers that only exist as a web player page.
         final webServers = videos.where(YomiWebPlayer.isWeb).toList();
         final playable = videos.where((v) => !YomiWebPlayer.isWeb(v)).toList();
-        YomiWebPlayer.pending = webServers;
         if (playable.isEmpty && webServers.isNotEmpty) {
-          return YomiWebPlayer(episode: episode, servers: webServers);
+          if (!_streamTried &&
+              webServers.every(
+                (s) => YomiWebStream.isWebOnly(YomiWebStream.pageOf(s)),
+              )) {
+            _streamTried = true;
+          }
+          if (_onWeb == null) _useKnownStream(webServers);
         }
+        final native = [?_streamOfPage, ...playable];
+        final web =
+            _onWeb ?? (native.isEmpty && webServers.isNotEmpty);
 
         return AnimeStreamPage(
+          key: ValueKey((web, _round)),
+          web: web,
+          lookInside: !_streamTried,
+          startAt: _startAt,
+          startWith: _startWith,
+          otherVideos: web ? native : webServers,
           defaultSubtitle: completeLanguageNameEnglish(
             defaultSubtitleLang.toLanguageTag(),
           ),
           episode: episode,
-          videos: playable,
+          videos: web ? _webServers ?? webServers : native,
           isLocal: isLocal,
           isTorrent: infoHashList.isNotEmpty,
           infoHashList: infoHashList,
@@ -284,11 +325,36 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
           onEpisodeReplacement: () {
             _episodeReplacementInProgress = true;
           },
-          onWebPlayer: (servers, at) {
+          onWebPlayer: (servers, at, chosen) {
+            if (!mounted) return;
+            // The stream found in the page failed: do not offer it again.
+            final page = _streamPage;
+            if (page != null && chosen == null) {
+              YomiWebStream.markWebOnly(page);
+              _streamOfPage = null;
+              _streamPage = null;
+            }
+            setState(() {
+              _onWeb = true;
+              _webServers = servers;
+              _startWith = chosen;
+              _startAt = at;
+              _round++;
+            });
+          },
+          onNative: (video, at, page) {
             if (!mounted) return;
             setState(() {
-              _webServers = servers;
-              _webStart = at;
+              if (page != null) {
+                _streamOfPage = video;
+                _streamPage = page;
+                _streamTried = true;
+              }
+              _onWeb = false;
+              _webServers = null;
+              _startWith = video;
+              _startAt = at;
+              _round++;
             });
           },
           mpvDirectory: mpvDirectory,
@@ -298,6 +364,7 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
         if (serversData.isRefreshing || serversData.isReloading) {
           return _buildLoading();
         }
+        final denied = error is LocalFilmDeniedException;
         return Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           appBar: AppBar(
@@ -317,9 +384,21 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
           // not also ask for it; it stays reachable with the d-pad.
           body: ErrorState(
             autofocusRetry: false,
-            detail: error.toString(),
-            onRetry: () =>
-                ref.invalidate(getVideoListProvider(episode: episode)),
+            message: denied ? tr('Chưa có quyền truy cập tệp cục bộ') : null,
+            detail: denied
+                ? tr(
+                    'Cấp quyền truy cập bộ nhớ để YomiHub đọc truyện, phim và sách trong thư mục cục bộ.',
+                  )
+                : error.toString(),
+            retryLabel: denied ? tr('Cấp quyền truy cập tệp') : null,
+            retryIcon: denied ? Icons.lock_open_outlined : Icons.refresh,
+            onRetry: () async {
+              if (denied) {
+                await StorageProvider().requestPermission(force: true);
+                if (!mounted) return;
+              }
+              ref.invalidate(getVideoListProvider(episode: episode));
+            },
           ),
         );
       },
@@ -340,7 +419,28 @@ class AnimeStreamPage extends riv.ConsumerStatefulWidget {
   final Directory? mpvDirectory;
   final void Function(bool) desktopFullScreenPlayer;
   final VoidCallback onEpisodeReplacement;
-  final void Function(List<vid.Video> servers, Duration? at) onWebPlayer;
+
+  /// [videos] are pages of the site; the film in them is the picture.
+  final bool web;
+
+  /// Whether a stream for mpv is looked for inside the page.
+  final bool lookInside;
+
+  /// Servers of the other kind: in the quality list too.
+  final List<vid.Video> otherVideos;
+  final vid.Video? startWith;
+  final Duration? startAt;
+
+  /// [chosen]: the viewer picked this server; null = the stream failed.
+  final void Function(
+    List<vid.Video> servers,
+    Duration? at,
+    vid.Video? chosen,
+  )
+  onWebPlayer;
+
+  /// [page]: where the stream was found, null for an ordinary server.
+  final void Function(vid.Video video, Duration? at, String? page) onNative;
   const AnimeStreamPage({
     super.key,
     required this.defaultSubtitle,
@@ -352,6 +452,12 @@ class AnimeStreamPage extends riv.ConsumerStatefulWidget {
     required this.desktopFullScreenPlayer,
     required this.onEpisodeReplacement,
     required this.onWebPlayer,
+    required this.onNative,
+    this.web = false,
+    this.lookInside = false,
+    this.otherVideos = const [],
+    this.startWith,
+    this.startAt,
     required this.mpvDirectory,
   });
 
@@ -428,7 +534,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   }
 
   void _applySubtitleSettingsToMpv(PlayerSubtitleSettings settings) {
-    if (!useLibass) return;
+    if (!useLibass || widget.web) return;
     try {
       final nativePlayer = _player.platform as NativePlayer;
       nativePlayer.setAsync("sub-font-size", "${settings.fontSize ?? 45}");
@@ -481,7 +587,12 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   late final audioChannel = ref.read(audioChannelStateProvider);
   late final volumeBoostCap = ref.read(volumeBoostCapStateProvider);
   final _nativeTracks = MpvTrackSnapshot();
+  late final YomiWebEngine? _web = widget.web
+      ? YomiWebEngine(configuration: const PlayerConfiguration())
+      : null;
+  final _webKey = GlobalKey();
   late final Player _player = Player(
+    platformPlayer: _web,
     configuration: PlayerConfiguration(
       libass: useLibass,
       config: true,
@@ -554,7 +665,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     return list.first;
   }
 
-  late final _firstVid = _selectDefaultVideo(widget.videos);
+  late final _firstVid =
+      widget.startWith ?? _selectDefaultVideo(widget.videos);
   late final ValueNotifier<VideoPrefs?> _video = ValueNotifier(
     VideoPrefs(
       videoTrack: VideoTrack(
@@ -637,12 +749,29 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         reportedDuration != null && reportedDuration > Duration.zero
         ? reportedDuration
         : _player.state.duration;
+    if (widget.web &&
+        !_yhOnYoutube &&
+        YomiResumePolicy.endedEarly(
+          lastPlayed: _yhLastPlayed,
+          total: totalDuration,
+        )) {
+      _yhStreamCutOff(totalDuration);
+      return;
+    }
     if (!widget.isLocal &&
+        !widget.web &&
         (_yhStreamRefused ||
             YomiResumePolicy.endedEarly(
               lastPlayed: _yhLastPlayed,
               total: totalDuration,
-            ))) {
+            ) ||
+            YomiResumePolicy.jumpedToEnd(
+              longestRun: _yhLongestRun,
+              start: _initialResumeTarget,
+              total: totalDuration,
+              userSeeked: _yhUserSeekAt != null,
+            ) ||
+            _yhNeverReached(totalDuration))) {
       _yhStreamCutOff(totalDuration);
       return;
     }
@@ -705,12 +834,32 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         ]),
       );
     } else if (YomiPrefs.autoServerSwitch &&
-        (widget.videos.length > 1 || YomiWebPlayer.pending.isNotEmpty)) {
+        (widget.videos.length > 1 || _yhPages.isNotEmpty)) {
       unawaited(_yhNextServer(tr('lỗi phát')));
     } else {
       YhPlayerOpenState.failed.value = true;
     }
   }
+
+  /// Its page tells the end by itself, and a cut there would only open it again.
+  bool get _yhOnYoutube {
+    final page = _video.value?.videoTrack?.id ?? '';
+    final raw = page.startsWith(YomiWebPlayer.prefix)
+        ? page.substring(YomiWebPlayer.prefix.length)
+        : page;
+    if (youtubeWatchUrl(raw, Duration.zero) != null) return true;
+    final host = Uri.tryParse(raw)?.host.toLowerCase() ?? '';
+    return host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host == 'youtube-nocookie.com' ||
+        host.endsWith('.youtube-nocookie.com') ||
+        host == 'youtu.be' ||
+        host == 'www.youtu.be';
+  }
+
+  /// Servers that exist only as a page, while a stream is being played.
+  List<vid.Video> get _yhPages =>
+      widget.web ? const [] : widget.otherVideos;
 
   /// The episode's own page on the site.
   late final String _yhEpisodePage = () {
@@ -725,7 +874,56 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   /// server switch still in flight, must not open anything here any more.
   bool _yhLeaving = false;
 
-  Future<void> _yhOpenWebPlayer(List<vid.Video> servers) async {
+  /// True only once [go] actually ran, so an aborted handover still unlocks
+  /// orientation and closes keepAliveLink when this screen disposes.
+  bool _yhHandedOver = false;
+
+  Future<void> _yhOpenWebPlayer(
+    List<vid.Video> servers, {
+    vid.Video? chosen,
+  }) => _yhHandOver(
+    tr('Chuyển sang trình phát web của trang'),
+    (at) => widget.onWebPlayer(servers, at, chosen),
+  );
+
+  Future<void> _yhOpenNative(vid.Video video, {String? page}) => _yhHandOver(
+    tr('Phát bằng trình phát của ứng dụng'),
+    (at) => widget.onNative(video, at, page),
+  );
+
+  vid.Video? _yhOtherVideo(String? url) =>
+      widget.otherVideos.firstWhereOrNull((v) => v.url == url);
+
+  /// A server from the list, of either kind.
+  Future<void> _yhPickOther(vid.Video video) => widget.web
+      ? _yhOpenNative(video)
+      : _yhOpenWebPlayer(widget.otherVideos, chosen: video);
+
+  /// The page gave away a stream that mpv can play.
+  /// A remote cannot reach the page: bring up the servers and "reload".
+  void _yhOnNeedsPage() {
+    if (isTv && mounted && (_web?.needsPage.value ?? false)) {
+      _revealControls.value++;
+    }
+  }
+
+  void _yhOnFound() {
+    final video = _web?.found.value;
+    if (video == null || !mounted || _yhLeaving) return;
+    if (YomiWebPlayer.autoNative) {
+      unawaited(_yhUseFound());
+    } else {
+      setState(() {});
+    }
+  }
+
+  Future<void> _yhUseFound() async {
+    final video = _web?.found.value, server = _web?.server.value;
+    if (video == null || server == null) return;
+    await _yhOpenNative(video, page: YomiWebStream.pageOf(server));
+  }
+
+  Future<void> _yhHandOver(String why, void Function(Duration? at) go) async {
     if (_yhLeaving || _routeExitInProgress) return;
     final at = _yhCarryPosition();
     _yhLeaving = true;
@@ -735,7 +933,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     _yhStallPoll?.cancel();
     _yhSaveTimer?.cancel();
     unawaited(_yhPauseSub?.cancel());
-    botToast(tr('Chuyển sang trình phát web của trang'), second: 3);
+    botToast(why, second: 3);
     final route = ModalRoute.of(context);
     try {
       // stop() reports 0, and the web player starts from the stored place.
@@ -753,7 +951,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     if (route != null && route.isActive && !route.isCurrent) {
       Navigator.of(context).popUntil((r) => r == route || r.isFirst);
     }
-    widget.onWebPlayer(servers, at);
+    _yhHandedOver = true;
+    go(at);
   }
 
   Future<void> _handleMpvEvents(Pointer<generated.mpv_event> event) async {
@@ -1130,12 +1329,17 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   Future<void> _initCustomButton() async {
     if (!useMpvConfig) return;
     final customButtons = await customButtonRepository.getAllSortedByPosAsync();
-    if (customButtons.isEmpty) return;
+    if (!mounted || customButtons.isEmpty) return;
+    if (widget.web) {
+      // Listed, but they are Lua scripts of mpv: a press says so.
+      _customButtons.value = customButtons;
+      return;
+    }
     final primaryButton =
         customButtons.firstWhereOrNull((e) => e.isFavourite ?? false) ??
         customButtons.first;
     final dir = await StorageProvider().getMpvDirectory();
-    if (dir == null) return;
+    if (!mounted || dir == null) return;
     String scriptsDir = path.join(dir.path, 'scripts');
     await Directory(scriptsDir).create(recursive: true);
     final mpvFile = File('$scriptsDir/init_custom_buttons.lua');
@@ -1160,10 +1364,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       );
     }
     await mpvFile.writeAsString(content.toString());
+    if (!mounted) return;
     await (_player.platform as NativePlayer).command([
       "load-script",
       mpvFile.path,
     ]);
+    if (!mounted) return;
     _customButton.value = ActiveCustomButton(
       currentTitle: primaryButton.title!,
       visible: true,
@@ -1276,8 +1482,30 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   final _yhStall = YhStallWatch();
   Timer? _yhStallPoll;
 
+  bool _nextAsked = false;
+
+  /// 0.7.6: asks for the next episode's servers during the last 90 seconds.
+  void _askNextEpisode() {
+    if (_nextAsked || widget.isTorrent || !_player.state.playing) return;
+    final total = _player.state.duration;
+    final left = total - _player.state.position;
+    if (total < const Duration(minutes: 4) ||
+        left > const Duration(seconds: 90)) {
+      return;
+    }
+    _nextAsked = true;
+    if (!hasNextEpisode) return;
+    unawaited(
+      askNextEpisodeServers(
+        _streamController.getNextEpisode(),
+        ref.read(androidProxyServerStateProvider),
+      ).catchError((_) {}),
+    );
+  }
+
   void _yhCheckStall() {
     if (_yhLeaving) return;
+    _askNextEpisode();
     final st = _player.state;
     final stood = _yhStall.update(
       position: st.position,
@@ -1350,6 +1578,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       }
       final from = _yhLastPos, since = _yhPosRunSince;
       if (since != null) {
+        final run = now.difference(since);
+        if (run > _yhLongestRun) _yhLongestRun = run;
         YhPlayerOpenState.clearWhilePlaying(
           from: from,
           to: position,
@@ -1375,7 +1605,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           logLevel: LogLevel.info,
         );
       }
-      if (position >= YomiResumePolicy.minResume) _yhLastPlayed = position;
+      if (position >= YomiResumePolicy.minResume && !_yhNeverReached(position)) {
+        _yhLastPlayed = position;
+      }
     }
     final currentSecs = position.inSeconds;
     _setCurrentAudSub(position, currentSecs);
@@ -1480,6 +1712,12 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   void _onSubDelayChanged() {
     final nativePlayer = (_player.platform as NativePlayer);
     final delayMs = int.tryParse(_subDelayController.text);
+    if (widget.web) {
+      if (delayMs != null) {
+        nativePlayer.setProperty('sub-delay', '${delayMs / 1000}');
+      }
+      return;
+    }
     if (delayMs != null) {
       final namePtr = "sub-delay".toNativeUtf8();
       final valuePtr = calloc<Double>(1)..value = delayMs / 1000;
@@ -1497,6 +1735,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   void _onSubSpeedChanged() {
     final nativePlayer = (_player.platform as NativePlayer);
     final speed = double.tryParse(_subSpeedController.text);
+    if (widget.web) {
+      if (speed != null) nativePlayer.setProperty('sub-speed', '$speed');
+      return;
+    }
     if (speed != null) {
       final namePtr = "sub-speed".toNativeUtf8();
       final valuePtr = calloc<Double>(1)
@@ -1522,7 +1764,22 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     // YomiHub 0.1.5: one video at a time – close a floating mini player.
     if (YomiMiniPlayer.active) unawaited(YomiMiniPlayer.close());
     _watchStopwatch.start();
-    _controller = VideoController(
+    final web = _web;
+    if (web != null) {
+      web
+        ..onUnsupported = (() => botToast(
+          tr(
+            'Nút tự tạo chạy trong mpv nên không dùng được với máy chủ web',
+          ),
+        ))
+        ..found.addListener(_yhOnFound)
+        ..needsPage.addListener(_yhOnNeedsPage)
+        ..inPip.addListener(_yhOnWebPip)
+        ..pageAsked.addListener(_yhOnWebMode)
+        ..shader.addListener(_yhOnShader);
+      _fit.addListener(() => web.setFit(_fit.value));
+    }
+    _controller = web != null ? YomiWebVideoController(_player) : VideoController(
       _player,
       configuration: VideoControllerConfiguration(
         hwdec: hwdecMode,
@@ -1570,6 +1827,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         final globalFullscreen = ref.read(fullScreenPlayerStateProvider);
         // Delay fullscreen until after the first frame so the window is ready.
         WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
           setFullScreen(value: globalFullscreen);
           ref.read(fullscreenProvider.notifier).state = globalFullscreen;
           widget.desktopFullScreenPlayer.call(globalFullscreen);
@@ -1589,6 +1847,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       // than stranding them in portrait with the fullscreen button still active.
       if (forceLandscape || ref.read(fullscreenProvider)) {
         _setLandscapeMode(true);
+      } else {
+        // The player before this one leaves it to its successor.
+        _setLandscapeMode(false);
       }
     }
     _currentPositionSub = _player.stream.position.listen(
@@ -1632,7 +1893,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       // it is used after dispose. That is #925. The torrent branch further
       // down already checked for this; the path everyone takes did not.
       if (!mounted) return;
-      _openMedia(_video.value!, _currentPosition.value);
+      _openMedia(_video.value!, widget.startAt ?? _currentPosition.value);
       if (widget.isTorrent) {
         Future.delayed(const Duration(seconds: 10)).then((_) {
           if (mounted) {
@@ -1648,7 +1909,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _currentPosition.addListener(_updateRpcTimestamp);
     _subDelayController.addListener(_onSubDelayChanged);
     _subSpeedController.addListener(_onSubSpeedChanged);
-    if (useLibass) {
+    if (useLibass && !widget.web) {
       _subSettingsSub = ref.listenManual(subtitleSettingsStateProvider, (
         previous,
         next,
@@ -1683,10 +1944,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   int _mediaSessionId = 0;
   bool _yhSwitching = false;
 
+  /// What this screen put into [YhPlayerOpenState]: only that is taken out
+  /// again, the screen that follows may have set its own already.
+  VoidCallback? _yhRetry;
+
   void _yhInitAutoSwitch() {
     // 0.7.4: set before the early return below. With a single server, a local
     // file or a torrent the button stayed disabled.
-    YhPlayerOpenState.retry = () {
+    YhPlayerOpenState.retry = _yhRetry = () {
       final p = _video.value;
       if (p != null && mounted) {
         _yhLocalRetryDone = false;
@@ -1695,9 +1960,23 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     };
     if (widget.isLocal ||
         widget.isTorrent ||
-        (widget.videos.length < 2 && YomiWebPlayer.pending.isEmpty)) {
+        (widget.videos.length < 2 && _yhPages.isEmpty)) {
       return;
     }
+    // 0.7.2: nút Đổi máy chủ trên khung "Không phát được video"
+    YhPlayerOpenState.nextServer =
+        widget.videos.length > 1 || _yhPages.isNotEmpty
+        ? () {
+            _yhFailed.clear();
+            _yhLocalRetryDone = false;
+            final cur = _video.value?.videoTrack?.id;
+            if (cur != null) _yhFailed.add(cur);
+            _yhSwitching = false;
+            _yhNextServer(tr('chọn tay'));
+          }
+        : null;
+    // A page may ask something or show an advert first: never switch by itself.
+    if (widget.web) return;
     _yhBufSub = _player.stream.buffering.listen((buffering) {
       if (!YomiPrefs.autoServerSwitch) return;
       _yhStallTimer?.cancel();
@@ -1722,6 +2001,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       if (!mounted) return;
       final msg = e.trim();
       if (isShaderFileError(msg)) return; // 0.7.4: _reportPlaybackError
+      if (isDecoderFallbackNotice(msg)) return; // 0.7.6: likewise
       if (msg.isEmpty || isAudioDecoderInitializationError(msg)) return;
       final lower = msg.toLowerCase();
       if (lower.contains('subtitle') || lower.contains('font')) return;
@@ -1735,17 +2015,6 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       }
       _finishYhErrSwitch(msg);
     });
-    // 0.7.2: nút Đổi máy chủ trên khung "Không phát được video"
-    YhPlayerOpenState.nextServer = widget.videos.length > 1
-        ? () {
-            _yhFailed.clear();
-            _yhLocalRetryDone = false;
-            final cur = _video.value?.videoTrack?.id;
-            if (cur != null) _yhFailed.add(cur);
-            _yhSwitching = false;
-            _yhNextServer(tr('chọn tay'));
-          }
-        : null;
   }
 
   Future<void> _yhNextServer(String reason) async {
@@ -1762,8 +2031,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         }
       }
       if (next == null) {
-        final web = YomiWebPlayer.pending;
-        if (web.isNotEmpty && mounted) {
+        final web = _yhPages;
+        if (web.isNotEmpty && mounted && !widget.web) {
           await _yhOpenWebPlayer(web);
           return;
         }
@@ -1775,6 +2044,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       // carrying that to the next server restarted the episode from the
       // beginning and then overwrote the stored position.
       final pos = _yhCarryPosition();
+      AppLogger.log(
+        '[Trình phát] Đổi máy chủ sang "${next.quality}" ($reason): máy chủ trước ở ${YomiResumePolicy.clock(_player.state.position)}/${YomiResumePolicy.clock(_player.state.duration)}, phát tiếp từ ${pos == null ? 'vị trí đã lưu' : YomiResumePolicy.clock(pos)} – tập "${widget.episode.name}"',
+        logLevel: LogLevel.info,
+      );
       final prefs = VideoPrefs(
         videoTrack: VideoTrack(next.url, next.quality, next.quality),
         headers: next.headers,
@@ -1806,15 +2079,18 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   int _resumeToken = 0;
 
   /// Position to keep across a server / quality switch (null = use storage).
-  Duration? _yhCarryPosition() => YomiResumePolicy.carryOver(
-    pendingTarget: _initialResumeTarget,
-    targetCompleted: _hasResumeTargetCompleted,
-    unmetTarget: _yhUnmetTarget,
-    lastPlayed: _yhLastPlayed,
-    enginePosition: _player.state.position,
-    uiPosition: _currentPosition.value,
-    live: _yhLiveStream,
-  );
+  Duration? _yhCarryPosition() {
+    Duration real(Duration p) => _yhNeverReached(p) ? Duration.zero : p;
+    return YomiResumePolicy.carryOver(
+      pendingTarget: _initialResumeTarget,
+      targetCompleted: _hasResumeTargetCompleted,
+      unmetTarget: _yhUnmetTarget,
+      lastPlayed: _yhLastPlayed,
+      enginePosition: real(_player.state.position),
+      uiPosition: real(_currentPosition.value),
+      live: _yhLiveStream,
+    );
+  }
 
   bool _handleRejectedSeek(String message) {
     final reason = rejectedSeekReason(message);
@@ -1834,6 +2110,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   /// What mpv last reported. Never asks mpv directly: that call blocks the UI
   /// thread, and it was made exactly when a stream had failed to start (0.7.4).
   String? _querySeekable() {
+    if (widget.web) return _player.state.duration > Duration.zero ? 'yes' : null;
     final cached = _nativeTracks['seekable']?.trim().toLowerCase();
     return cached == null || cached.isEmpty ? null : cached;
   }
@@ -2041,6 +2318,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     // open() can emit zero positions before its future completes.
     _initialResumeTarget = start;
     _hasResumeTargetCompleted = start <= Duration.zero;
+    _yhOpenedFrom = start;
+    _yhOpenedAt = DateTime.now();
     _yhUnmetTarget = Duration.zero;
     _yhEnded = false;
     _yhPlayedUrl = prefs.videoTrack?.id ?? '';
@@ -2055,6 +2334,16 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _yhSponsor = YomiSponsorBlock.attach(_player, prefs.headers, (label) {
       botToast('${tr('Đã bỏ qua')}: ${tr(label)}', second: 2);
     });
+    final web = _web;
+    if (web != null) {
+      final url = prefs.videoTrack?.id ?? '';
+      web.openServer(
+        widget.videos.firstWhereOrNull((v) => v.url == url) ?? _firstVid,
+        resumeAt: _initialResumeTarget,
+      );
+      _yhFollow(sessionId);
+      return;
+    }
     // 0.5.3: play through the same route (Tor / Mihon Proxy / custom proxy)
     // as the source's requests – CDN tokens are often tied to that IP.
     final rawTrackId = prefs.videoTrack?.id ?? '';
@@ -2108,6 +2397,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       rethrow;
     }
     if (!mounted || _mediaSessionId != sessionId) return;
+    _yhFollow(sessionId);
+  }
+
+  /// Resume, watchdogs and saving, once a server is open.
+  void _yhFollow(int sessionId) {
     unawaited(_yhCoordinateResume(sessionId, trigger: 'openMedia'));
     unawaited(_syncActiveAudioTrackFromMpv());
     unawaited(_syncActiveSubtitleTrackFromMpv());
@@ -2136,7 +2430,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   /// frame was lost in Flutter's texture, see MainActivity - but a decoder
   /// that yields nothing must not leave the viewer with sound only.)
   Future<void> _yhVideoWatchdog(int sessionId) async {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid || widget.web) return;
     var current = hwdecMode;
     for (var round = 0; round < 2; round++) {
       for (var i = 0; i < 40; i++) {
@@ -2254,7 +2548,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         position: st.position,
         duration: st.duration,
         playing: st.playing,
-        buffering: st.buffering,
+        buffering: _web?.waiting ?? st.buffering,
         rate: st.rate,
         stable: stable,
         reached: reached,
@@ -2275,7 +2569,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           afterSeek: tries > 0,
         )) {
           reached = true;
-          if (st.playing && !st.buffering) {
+          if (st.playing && !(_web?.waiting ?? st.buffering)) {
             okSince ??= now;
           } else {
             okSince = null;
@@ -2390,6 +2684,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       _yhUnmetTarget = Duration.zero;
     }
   }
+
+  /// 0.7.6: the longest time the picture moved on without a break.
+  Duration _yhLongestRun = Duration.zero;
 
   /// Last position that was not a reset to 0.
   Duration _yhLastPlayed = Duration.zero;
@@ -2819,6 +3116,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     if (message.isEmpty) return;
     // 0.7.4: a missing shader file was reported as a video that failed to load.
     if (isShaderFileError(message)) return _shaderFailed(message);
+    if (isDecoderFallbackNotice(message)) {
+      AppLogger.logOnce(
+        'player-hwdec-${widget.episode.id}',
+        '[Trình phát] Bộ giải mã phần cứng "$hwdecMode" không mở được, mpv tự chuyển sang giải mã phần mềm – tập "${widget.episode.name}"',
+        logLevel: LogLevel.info,
+      );
+      return;
+    }
     if (!isAudioDecoderInitializationError(message)) {
       // 0.5.7 (FC32): with a single server, a local file or a torrent – or
       // with automatic server switching off – nobody logged a video that
@@ -2923,7 +3228,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   }
 
   Future<void> _loadAndroidFont() async {
-    if (Platform.isAndroid && useLibass) {
+    if (Platform.isAndroid && useLibass && !widget.web) {
       try {
         final subDir = await getApplicationDocumentsDirectory();
         final fontPath = path.join(subDir.path, 'subfont.ttf');
@@ -2960,7 +3265,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   Future<void> _initAniSkip() async {
     // Waits for the media to buffer, which the reader can outlast.
-    await _player.stream.buffer.first;
+    try {
+      await _player.stream.buffer.first;
+    } on StateError {
+      return;
+    }
     if (!mounted) return;
     _streamController.getAniSkipResults((result) {
       final openingRes = result
@@ -2992,7 +3301,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   @override
   void dispose() {
-    YhPlayerOpenState.reset();
+    if (identical(YhPlayerOpenState.retry, _yhRetry)) YhPlayerOpenState.reset();
     _yhStallPoll?.cancel();
     _yhStall.dispose();
     _mediaSessionId++;
@@ -3009,6 +3318,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _subDelayController.removeListener(_onSubDelayChanged);
     _subSpeedController.removeListener(_onSubSpeedChanged);
     _subSettingsSub?.close();
+    final web = _web;
+    if (web != null) {
+      web.found.removeListener(_yhOnFound);
+      web.needsPage.removeListener(_yhOnNeedsPage);
+      web.inPip.removeListener(_yhOnWebPip);
+      web.pageAsked.removeListener(_yhOnWebMode);
+      web.shader.removeListener(_yhOnShader);
+    }
     WidgetsBinding.instance.removeObserver(this);
     final exitPos = _currentPosition.value;
     final exitTotal = _currentTotalDuration.value;
@@ -3066,8 +3383,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     _skipPhase.dispose();
     _subDelayController.dispose();
     _subSpeedController.dispose();
-    // The web player taking over has already asked for landscape.
-    if (!isDesktop && !_yhLeaving) _setLandscapeMode(false);
+    // The successor player taking over handles orientation from here.
+    if (!isDesktop && !_yhHandedOver) _setLandscapeMode(false);
     discordRpc?.showIdleText();
     discordRpc?.showOriginalTimestamp();
     // keepAliveLink is closed inside _persistOnDisposeAsync after flush().
@@ -3088,9 +3405,27 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   /// At the very end only because the host refused the rest of the file.
   bool get _yhFalseEnd =>
-      _yhStreamRefused &&
-      _player.state.duration - _currentPosition.value <
-          const Duration(minutes: 1);
+      (_yhStreamRefused &&
+          _player.state.duration - _currentPosition.value <
+              const Duration(minutes: 1)) ||
+      _yhNeverReached(_currentPosition.value);
+
+  /// Where the file now open was asked to begin, and when it was opened.
+  Duration _yhOpenedFrom = Duration.zero;
+  DateTime? _yhOpenedAt;
+
+  bool _yhNeverReached(Duration position) {
+    final at = _yhOpenedAt;
+    if (at == null || widget.isLocal || _yhLiveStream) return false;
+    final seek = _yhUserSeekAt;
+    return YomiResumePolicy.neverReached(
+      position: position,
+      start: _yhOpenedFrom,
+      total: _player.state.duration,
+      sinceOpen: DateTime.now().difference(at),
+      userSeeked: seek != null && !seek.isBefore(at),
+    );
+  }
 
   Future<void> _persistOnDisposeAsync(
     Duration pos,
@@ -3137,7 +3472,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         logLevel: LogLevel.error,
       );
     } finally {
-      _streamController.keepAliveLink?.close();
+      // The other kind of player goes on with the same controller.
+      if (!_yhHandedOver) _streamController.keepAliveLink?.close();
     }
   }
 
@@ -3207,13 +3543,15 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     return VideoQualitySectionWidget(
       videoQuality: buildVideoQualityOptions(
         player: _player,
-        videos: widget.videos,
+        videos: [...widget.videos, ...widget.otherVideos],
         isLocal: widget.isLocal,
       ),
       isLocal: widget.isLocal,
       localQualityLabel: _firstVid.quality,
       currentVideo: _video.value,
       onSelect: (quality) async {
+        final other = _yhOtherVideo(quality.videoTrack?.id);
+        if (other != null) return _yhPickOther(other);
         final resume = _yhCarryPosition();
         await _setCurrentPositionAsync(true);
         if (quality.isLocal && widget.isLocal) {
@@ -3415,6 +3753,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     await _syncActiveSubtitleTrackFromMpv();
     if (!context.mounted) return;
     final entries = _buildSettingsEntries(context);
+    final playing = _player.state.playing;
     _player.pause();
     if (isDesktop) {
       await showDesktopPlayerSettingsMenu(
@@ -3423,8 +3762,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         entries: entries,
         initialIndex: initialIndex,
       );
+      if (!mounted || _yhLeaving) return;
       setState(() {});
-      _player.play();
+      if (playing) _player.play();
       return;
     }
     await showUnifiedPlayerSettings(
@@ -3433,8 +3773,9 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       entries: entries,
       initialIndex: initialIndex,
     );
+    if (!mounted || _yhLeaving) return;
     setState(() {});
-    _player.play();
+    if (playing) _player.play();
   }
 
   bool _computeHasSubtitleTrack() {
@@ -3452,7 +3793,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   Widget _appearanceSectionWidget(BuildContext context, bool hasSubtitleTrack) {
     return AppearanceSectionWidget(
-      useLibass: useLibass,
+      useLibass: useLibass && !widget.web,
       hasSubtitleTrack: hasSubtitleTrack,
     );
   }
@@ -3553,7 +3894,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   _tvQualityOptions() {
     final videoQuality = buildVideoQualityOptions(
       player: _player,
-      videos: widget.videos,
+      videos: [...widget.videos, ...widget.otherVideos],
       isLocal: widget.isLocal,
     );
     return videoQuality.map((quality) {
@@ -3565,6 +3906,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
         selected: selected,
         onTap: () {
           if (_video.value?.videoTrack?.id == quality.videoTrack?.id) return;
+          final other = _yhOtherVideo(quality.videoTrack?.id);
+          if (other != null) {
+            unawaited(_yhPickOther(other));
+            return;
+          }
           // 0.5.7 (U7): keep the position across the switch.
           final resume = _yhCarryPosition();
           unawaited(_setCurrentPositionAsync(true)); // 0.7.2 (L1: không ghi Isar đồng bộ)
@@ -3771,8 +4117,18 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       onNext: hasNextEpisode
           ? () => pushToNewEpisode(context, _streamController.getNextEpisode())
           : null,
-      qualityListenable: _video,
+      qualityListenable: Listenable.merge([_video, ?_web?.found]),
       buildQualityOptions: _buildTvQualityOptions,
+      buildActions: () => [
+        if (!widget.isLocal)
+          (Icons.refresh, tr('Tải lại'), () => _yhRetry?.call()),
+        if (_web?.found.value != null)
+          (
+            Icons.play_circle_outline,
+            tr('Phát bằng trình phát của ứng dụng'),
+            () => unawaited(_yhUseFound()),
+          ),
+      ],
       speedListenable: _playbackSpeed,
       onSetSpeed: _setPlaybackSpeed,
     );
@@ -3783,14 +4139,18 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
   // _videoQualityWidget's selection logic for the TV pill bar.
   List<TvTrackOption> _buildTvQualityOptions() {
     if (widget.isLocal || widget.videos.isEmpty) return const <TvTrackOption>[];
-    final currentTitle = _video.value?.videoTrack?.title;
+    final currentId = _video.value?.videoTrack?.id;
     return [
-      for (final video in widget.videos)
+      for (final video in [...widget.videos, ...widget.otherVideos])
         TvTrackOption(
           label: _shortQuality(video.quality),
-          selected: currentTitle == video.quality,
+          selected: currentId == video.url,
           onSelect: () {
-            if (_video.value?.videoTrack?.title == video.quality) return;
+            if (_video.value?.videoTrack?.id == video.url) return;
+            if (_yhOtherVideo(video.url) != null) {
+              unawaited(_yhPickOther(video));
+              return;
+            }
             final prefs = VideoPrefs(
               videoTrack: VideoTrack(video.url, video.quality, video.quality),
               headers: video.headers,
@@ -4025,6 +4385,84 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     BoxFit.none => 'None',
   };
 
+  /// 0.7.6: the same buttons for both kinds of servers.
+  List<Widget> _yhServerPills(BuildContext context) {
+    if (widget.isLocal) return const [];
+    Widget pill(IconData icon, String tip, VoidCallback onTap) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2.5),
+      child: PlayerPillButton(
+        icon: icon,
+        tooltip: tip,
+        isCompact: isMobile,
+        onTap: onTap,
+      ),
+    );
+    final web = _web;
+    final pages = widget.web ? const <vid.Video>[] : widget.otherVideos;
+    return [
+      pill(Icons.refresh, tr('Tải lại'), () => _yhRetry?.call()),
+      // A remote cannot point at anything in a page.
+      if (web != null && !isTv)
+        web.pageAsked.value
+            ? pill(
+                Icons.smart_display_outlined,
+                tr('Quay lại trình phát'),
+                () => web.askPage(false),
+              )
+            : pill(Icons.public, tr('Xem trang gốc'), () => web.askPage(true)),
+      if (pages.isNotEmpty && !isTv)
+        pill(
+          Icons.public,
+          tr('Xem trang gốc'),
+          () => unawaited(_yhPickOther(pages.first)),
+        ),
+      if (web?.found.value != null)
+        pill(
+          Icons.play_circle_outline,
+          tr('Phát bằng trình phát của ứng dụng'),
+          () => unawaited(_yhUseFound()),
+        ),
+    ];
+  }
+
+  void _yhOnWebPip() {
+    final on = _web?.inPip.value ?? false;
+    if (!mounted || _inPip == on) return;
+    setState(() => _inPip = on);
+    if (!on) unawaited(_setCurrentPositionAsync(true).catchError((_) {}));
+  }
+
+  /// Leaving film mode unmounts MobileControllerWidget (and its unlock button).
+  /// Returning from the page must also drop keyboard focus from the WebView.
+  void _yhOnWebMode() {
+    final web = _web;
+    if (web == null) return;
+    if (web.pageAsked.value) {
+      if (_isLocked.value) _isLocked.value = false;
+    } else if (!isTv) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+  }
+
+  void _yhOnShader() {
+    final web = _web;
+    if (web != null && _selectedShader.value != web.shader.value) {
+      _selectedShader.value = web.shader.value;
+    }
+  }
+
+  /// A picture of what is on screen, null (and a word about it) if there is none.
+  Future<Uint8List?> _yhShot() async {
+    final bytes = await _player.screenshot(
+      format: "image/png",
+      includeLibassSubtitles: _includeSubtitles,
+    );
+    if (bytes == null && widget.web) {
+      botToast(tr('Không chụp được hình của trang này'), second: 3);
+    }
+    return bytes;
+  }
+
   /// helper method for _mobileBottomButtonBar() and _desktopBottomButtonBar()
   Widget _buildSettingsButtons(BuildContext context) {
     final hasMultipleVideos = widget.videos.isNotEmpty;
@@ -4032,6 +4470,13 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        // 0.7.6: what plays here can be kept.
+        if (!widget.isLocal && !widget.isTorrent)
+          IconTheme(
+            data: const IconThemeData(color: Colors.white),
+            child: ChapterPageDownload(chapter: widget.episode),
+          ),
+        ..._yhServerPills(context),
         // Quality shortcut pill
         if (hasMultipleVideos)
           Padding(
@@ -4253,6 +4698,11 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     if (_pipEntering || _inPip) return;
     _pipEntering = true;
     try {
+      final web = _web;
+      if (web != null) {
+        await web.pictureInPicture?.call();
+        return;
+      }
       final pip = _controller.pictureInPicture;
       // 0.5.7 (FC15): isSupported() can throw (plugin missing on a device /
       // build) – that is "no system PiP", not a crash.
@@ -4450,11 +4900,10 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
     final skipIntroLength = ref.read(defaultSkipIntroLengthStateProvider);
     final splitSettingsTv = isTv && _tvSettingsOpen;
     final docked = splitSettingsTv;
-    final Widget player = Stack(
-      children: [
-        if (_videoTextureVisible)
-          Video(
-            pip: PipConfig(autoEnter: YomiPip.autoEnter),
+    final web = _web;
+    Widget picture() => Video(
+            fill: web != null ? Colors.transparent : Colors.black,
+            pip: web != null ? null : PipConfig(autoEnter: YomiPip.autoEnter),
             onPipEvent: _onPipEvent,
             subtitleViewConfiguration: SubtitleViewConfiguration(
               visible: false,
@@ -4467,7 +4916,22 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
             controls: (state) => _inPip
                 ? const SizedBox.shrink()
                 : (isTv && ref.read(tvPlayerStyleProvider))
-                ? (_tvSettingsOpen ? const SizedBox.shrink() : _tvControls())
+                ? (_tvSettingsOpen
+                      ? const SizedBox.shrink()
+                      : web == null
+                      ? _tvControls()
+                      : Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            CustomSubtitleView(
+                              controller: _controller,
+                              configuration: SubtitleViewConfiguration(
+                                style: subtileTextStyle(ref),
+                              ),
+                            ),
+                            _tvControls(),
+                          ],
+                        ))
                 : (isDesktop || isTv)
                 ? DesktopControllerWidget(
                     videoController: _controller,
@@ -4509,9 +4973,109 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
             width: docked ? null : context.width(1),
             height: docked ? null : context.height(1),
             resumeUponEnteringForegroundMode: true,
-          )
-        else
-          const SizedBox.expand(),
+          );
+    final Widget player = Stack(
+      children: [
+        if (!_videoTextureVisible)
+          const SizedBox.expand()
+        else if (web == null)
+          picture()
+        else ...[
+          // The page stays where it is in the tree: moved, it would reload.
+          Positioned.fill(
+            child: ListenableBuilder(
+              listenable: web.pageAsked,
+              builder: (context, page) => IgnorePointer(
+                ignoring: !web.pageAsked.value,
+                child: ExcludeFocus(
+                  excluding: !web.pageAsked.value,
+                  child: page!,
+                ),
+              ),
+              child: YomiWebSurface(
+                key: _webKey,
+                engine: web,
+                title:
+                    '${widget.episode.manga.value?.name ?? ''} – ${widget.episode.name ?? ''}',
+                lookInside: widget.lookInside,
+              ),
+            ),
+          ),
+          // Opening the site and starting its film stay out of sight.
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ListenableBuilder(
+                listenable: Listenable.merge([web.ready, web.pageAsked]),
+                builder: (context, _) => web.ready.value || web.pageAsked.value
+                    ? const SizedBox.shrink()
+                    : const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+          ListenableBuilder(
+            listenable: web.pageAsked,
+            builder: (context, _) => !web.pageAsked.value
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      picture(),
+                      if (!_inPip) YomiWebPageHint(engine: web),
+                      // These controls have no spinner of their own.
+                      if (isTv && ref.read(tvPlayerStyleProvider))
+                        IgnorePointer(
+                          child: ValueListenableBuilder<bool>(
+                            valueListenable: web.ready,
+                            builder: (context, ready, _) => ready
+                                ? const SizedBox.shrink()
+                                : const Center(
+                                    child: CircularProgressIndicator(
+                                      color: Color(0xFFFFFFFF),
+                                    ),
+                                  ),
+                          ),
+                        ),
+                    ],
+                  )
+                : _inPip
+                ? const SizedBox.shrink()
+                : YomiWebPageBar(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        _topButtonBar(context),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          reverse: true,
+                          child: _buildSettingsButtons(context),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          Positioned(
+            left: 16,
+            top: 72,
+            child: IgnorePointer(
+              child: ValueListenableBuilder<String?>(
+                valueListenable: web.stats,
+                builder: (context, text, _) => text == null || _inPip
+                    ? const SizedBox.shrink()
+                    : Container(
+                        padding: const EdgeInsets.all(8),
+                        color: Colors.black54,
+                        child: Text(
+                          text,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ),
+        ],
         _stallIndicator(),
         Stack(
           alignment: AlignmentDirectional.center,
@@ -4587,7 +5151,32 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
           ),
       ],
     );
+    TvPlayerSettingsPanel settingsPanel() => TvPlayerSettingsPanel(
+            player: _player,
+            speedListenable: _playbackSpeed,
+            onSetSpeed: _setPlaybackSpeed,
+            selectedShaderListenable: _selectedShader,
+            qualityOptions: _tvQualityOptions,
+            subtitleOptions: _tvSubtitleOptions,
+            audioOptions: _tvAudioOptions,
+            headerFocusNode: _tvPanelFocus,
+            onExitLeft: () => web != null
+                ? setState(() => _tvSettingsOpen = false)
+                : _tvVideoFocus.requestFocus(),
+            onClose: () => setState(() => _tvSettingsOpen = false),
+          );
+    // A page cannot be moved into another frame: the panel lies over it.
+    if (web != null) {
+      return Stack(
+        children: [
+          Positioned.fill(child: player),
+          if (docked)
+            Align(alignment: Alignment.centerRight, child: settingsPanel()),
+        ],
+      );
+    }
     if (!docked) return player;
+    final panel = settingsPanel();
     // YouTube-style split: video docks left (a single focusable unit — Left
     // from the panel focuses it, Select toggles play/pause), a gap, then the
     // settings panel on the right.
@@ -4609,18 +5198,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
               ),
             ),
           ),
-          TvPlayerSettingsPanel(
-            player: _player,
-            speedListenable: _playbackSpeed,
-            onSetSpeed: _setPlaybackSpeed,
-            selectedShaderListenable: _selectedShader,
-            qualityOptions: _tvQualityOptions,
-            subtitleOptions: _tvSubtitleOptions,
-            audioOptions: _tvAudioOptions,
-            headerFocusNode: _tvPanelFocus,
-            onExitLeft: () => _tvVideoFocus.requestFocus(),
-            onClose: () => setState(() => _tvSettingsOpen = false),
-          ),
+          panel,
         ],
       ),
     );
@@ -4696,10 +5274,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                             context.l10n.set_as_cover,
                             Icons.image_outlined,
                             () async {
-                              final imageBytes = await _player.screenshot(
-                                format: "image/png",
-                                includeLibassSubtitles: _includeSubtitles,
-                              );
+                              final imageBytes = await _yhShot();
+                              if (imageBytes == null) return;
                               if (!context.mounted) return;
                               final confirmed = await confirmUseAsMangaCover(
                                 context,
@@ -4717,10 +5293,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                             context.l10n.share,
                             Icons.share_outlined,
                             () async {
-                              final imageBytes = await _player.screenshot(
-                                format: "image/png",
-                                includeLibassSubtitles: _includeSubtitles,
-                              );
+                              final imageBytes = await _yhShot();
+                              if (imageBytes == null) return;
                               if (context.mounted) {
                                 final box =
                                     context.findRenderObject() as RenderBox?;
@@ -4728,7 +5302,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                                   ShareParams(
                                     files: [
                                       XFile.fromData(
-                                        imageBytes!,
+                                        imageBytes,
                                         name: name,
                                         mimeType: 'image/png',
                                       ),
@@ -4746,16 +5320,14 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                             context.l10n.save,
                             Icons.save_outlined,
                             () async {
-                              final imageBytes = await _player.screenshot(
-                                format: "image/png",
-                                includeLibassSubtitles: _includeSubtitles,
-                              );
+                              final imageBytes = await _yhShot();
+                              if (imageBytes == null) return;
                               final dir = await StorageProvider()
                                   .getGalleryDirectory();
                               final file = File(
                                 path.join(dir!.path, "$name.png"),
                               );
-                              await file.writeAsBytes(imageBytes!);
+                              await file.writeAsBytes(imageBytes);
                               if (context.mounted) {
                                 botToast(context.l10n.picture_saved, second: 3);
                               }
@@ -4763,7 +5335,8 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
                           ),
                         ],
                       ),
-                      SwitchListTile(
+                      // The app draws these over the page: never in its picture.
+                      if (!widget.web) SwitchListTile(
                         onChanged: (value) {
                           setState(() {
                             _includeSubtitles = value;
