@@ -6,7 +6,7 @@ Plugin trình phát Film & Movie/Anime (media_kit), giao diện điều khiển 
 
 - **Kiến trúc:** Phương án A (Flutter/Dart package `yomihub_plugin_*` + dữ liệu tải được qua `manifest.json` kiểm tra SHA-256; ứng dụng chính giữ 100% Native AOT).
 - **Điểm vào Dart:** `package:yomihub_plugin_film_anime/yomihub_plugin_film_anime.dart` (`YomiFilmAnimePlugin` thực thi `YomiPlugin`).
-- **Tương thích nền tảng:** Primary pillar enabled on Mobile, Windows, and YumiHub Android TV (`kIsTvBuild == true`).
+- **Tương thích nền tảng:** Primary pillar enabled on Mobile, Windows, and YomiHub Android TV (`kIsTvBuild == true`).
 - **Giấy phép:** GPL-3.0 (theo tệp LICENSE của repo).
 
 ### Tệp nguồn tương ứng trong `overlay/`
@@ -29,5 +29,5 @@ Packages the Film & Movie/Anime player (media_kit), Android TV controls, PiP, Sh
 
 - **Architecture:** Method A (compiled Dart/Flutter package `yomihub_plugin_*` + downloadable data bundle via SHA-256 verified `manifest.json`; host app remains 100% Native AOT).
 - **Dart Entrypoint:** `package:yomihub_plugin_film_anime/yomihub_plugin_film_anime.dart` (`YomiFilmAnimePlugin` implementing `YomiPlugin`).
-- **Platform Support:** Primary pillar enabled on Mobile, Windows, and YumiHub Android TV (`kIsTvBuild == true`).
+- **Platform Support:** Primary pillar enabled on Mobile, Windows, and YomiHub Android TV (`kIsTvBuild == true`).
 - **License:** GPL-3.0 (see the repository LICENSE file).

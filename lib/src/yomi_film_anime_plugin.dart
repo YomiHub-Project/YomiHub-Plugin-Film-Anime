@@ -36,7 +36,7 @@ class YomiFilmAnimePlugin implements YomiPlugin {
   /// Navigation shell route controlled via `hideItemsStateProvider`.
   static const String navigationRoute = '/AnimeLibrary';
 
-  /// Film & Movie is the core pillar supported on YumiHub Android TV.
+  /// Film & Movie is the core pillar supported on YomiHub Android TV.
   bool get supportedOnTv => true;
 
   /// Hive box storing seen Short Video items.
